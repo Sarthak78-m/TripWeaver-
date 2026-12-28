@@ -1,0 +1,137 @@
+export type AgentId =
+  | "destination"
+  | "stays"
+  | "culinary"
+  | "mobility"
+  | "itinerary"
+  | "budget";
+
+export type AgentStatus = "pending" | "running" | "success" | "conflict" | "error";
+
+export type DietaryPreference = string[] | string;
+
+export type Amenity = string;
+
+export type TripPace = "relaxed" | "balanced" | "packed";
+
+export interface ByokProviderRef {
+  provider: string;
+  model?: string;
+}
+
+export type ConflictSeverity = "info" | "warning" | "blocking";
+
+export interface Conflict {
+  id: string;
+  agentId: AgentId;
+  severity: ConflictSeverity;
+  code: string;
+  message: string;
+  resolution?: string;
+}
+
+export interface AgentProvenance {
+  source: string;
+  timestamp: string;
+  confidence?: number;
+  url?: string;
+}
+
+export interface AgentResponse<T> {
+  agentId: AgentId;
+  status: AgentStatus;
+  constraintsApplied: string[];
+  payload: T;
+  conflicts: Conflict[];
+  provenance: AgentProvenance[];
+}
+
+export interface TripRequest {
+  origin: string;
+  destination: string;
+  days: number;
+  nights: number;
+  guests: number;
+  dietary: DietaryPreference;
+  amenities: string[];
+  budgetCap?: number;
+  pace?: TripPace;
+  /** Provider metadata only — never store or forward raw API key strings here. */
+  byokProvider?: ByokProviderRef;
+}
+
+export interface StayOption {
+  id: string;
+  name: string;
+  location: string;
+  pricePerNight: number;
+  totalStayCost: number;
+  maxGuestsPerRoom: number;
+  amenities: string[];
+  available: boolean;
+  notes?: string;
+}
+
+export interface StaysPayload {
+  roomsNeeded: number;
+  maxOccupancyPerRoom: number;
+  options: StayOption[];
+  familySplitNote: string;
+  matchedAmenities: string[];
+  unmatchedAmenities: string[];
+}
+
+export interface BudgetBreakdown {
+  stays: number;
+  mobility: number;
+  culinary: number;
+  itinerary: number;
+  buffer?: number;
+}
+
+export interface BudgetCounterProposal {
+  adjustedTotal: number;
+  adjustedPerPerson: number;
+  changes: string[];
+  rationale: string;
+}
+
+export interface BudgetPayload {
+  currency: string;
+  total: number;
+  perPerson: number;
+  breakdown: BudgetBreakdown;
+  overCap: boolean;
+  variance: number;
+  counterProposal?: BudgetCounterProposal;
+}
+
+export interface PlanGenerateResult {
+  planId: string;
+  generatedAt: string;
+  requestEcho: TripRequest;
+  responses: AgentResponse<unknown>[];
+  conflicts: Conflict[];
+  reconciledBudget: BudgetPayload;
+}
+
+export type SSEEvent =
+  | {
+      type: "agent:progress";
+      agentId: AgentId;
+      status: Exclude<AgentStatus, "conflict">;
+      progress: number;
+      message: string;
+      timestamp: string;
+    }
+  | {
+      type: "agent:conflict";
+      agentId: AgentId;
+      conflict: Conflict;
+      timestamp: string;
+    }
+  | {
+      type: "agent:complete";
+      result: PlanGenerateResult;
+      timestamp: string;
+    };
