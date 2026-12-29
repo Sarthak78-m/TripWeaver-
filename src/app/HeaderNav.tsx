@@ -7,7 +7,6 @@ import { usePathname } from "next/navigation";
 const NAV_ITEMS = [
   { label: "Plan a Trip", href: "/", match: (p: string) => p === "/" || p.startsWith("/plans/") },
   { label: "Destinations", href: "/destinations", match: (p: string) => p.startsWith("/destinations") },
-  { label: "Agent Network", href: "/agents", match: (p: string) => p.startsWith("/agents") },
   { label: "How It Works", href: "/#how-it-works", match: () => false },
   { label: "Saved Trips", href: "/account", match: (p: string) => p.startsWith("/account") },
 ] as const;
@@ -101,7 +100,7 @@ export function MobileNav() {
           className="tw-surface-card absolute right-0 mt-2 w-64 rounded-xl p-2"
         >
           <p className="px-3 pb-2 pt-1 text-[11px] leading-snug text-ink-muted sm:hidden">
-            One request. Multiple travel agents. One seamless journey.
+            Thoughtful travel planning. One seamless journey.
           </p>
           {NAV_ITEMS.map((item) => {
             const active = item.match(pathname);

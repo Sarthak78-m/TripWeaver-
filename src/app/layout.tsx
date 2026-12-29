@@ -17,8 +17,8 @@ const newsreader = Newsreader({
 });
 
 export const metadata: Metadata = {
-  title: "TripWeaver — One Request. Multiple Travel Agents.",
-  description: "One request. Multiple travel agents. One seamless journey.",
+  title: "TripWeaver — One Request. One Seamless Journey.",
+  description: "Thoughtful travel planning. One seamless journey.",
 };
 
 function TripWeaverMark() {
@@ -97,7 +97,7 @@ export default function RootLayout({
                   TripWeaver
                 </span>
                 <span className="hidden text-[11px] font-normal text-ink-muted sm:block">
-                  One request. Multiple travel agents. One seamless journey.
+                  Thoughtful travel planning. One seamless journey.
                 </span>
               </span>
             </Link>
@@ -122,46 +122,6 @@ export default function RootLayout({
         </header>
 
         <div className="flex-1">{children}</div>
-
-        <footer className="border-t border-border-warm bg-ivory">
-          <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-4 px-4 py-8 text-sm text-ink-muted sm:flex-row sm:items-center sm:px-6 lg:px-8">
-            <div className="flex items-center gap-3">
-              <TripWeaverMark />
-              <div>
-                <p className="text-sm font-semibold text-ink">TripWeaver</p>
-                <p className="text-xs text-ink-muted">
-                  One request. Multiple travel agents. One seamless journey.
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-ink-secondary">
-              <Link href="/" className="transition-colors hover:text-ink">
-                Plan a Trip
-              </Link>
-              <Link
-                href="/destinations"
-                className="transition-colors hover:text-ink"
-              >
-                Destinations
-              </Link>
-              <Link href="/agents" className="transition-colors hover:text-ink">
-                Agent Network
-              </Link>
-              <Link
-                href="/#how-it-works"
-                className="transition-colors hover:text-ink"
-              >
-                How It Works
-              </Link>
-              <Link
-                href="/account"
-                className="transition-colors hover:text-ink"
-              >
-                Saved Trips
-              </Link>
-            </div>
-          </div>
-        </footer>
       </body>
     </html>
   );
