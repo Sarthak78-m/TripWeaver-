@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-ivory: #f9f6f0;
+  --color-linen: #f1ebe0;
+  --color-surface: #fffefc;
+  --color-border-warm: #e4dacb;
+  --color-border-strong: #d1c2ad;
+  --color-ink: #231b16;
+  --color-ink-secondary: #5a4d43;
+  --color-ink-muted: #76675b;
+  --color-espresso: #2e221a;
+  --color-espresso-hover: #1f1711;
+  --color-accent: #9e5128;
+  --color-accent-hover: #85421f;
+  --color-accent-soft: #f5e9de;
+  --color-accent-ink: #753a19;
+  --color-danger: #9c2f24;
+  --color-danger-soft: #faecea;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: var(--font-newsreader), Georgia, "Times New Roman", serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--color-ivory);
+    color: var(--color-ink);
+  }
+
+  body {
+    background-color: var(--color-ivory);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+.tw-surface-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border-warm);
+  box-shadow: 0 1px 2px rgba(35, 27, 22, 0.04), 0 10px 30px rgba(35, 27, 22, 0.045);
+}
+
+.tw-agent-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border-warm);
+  box-shadow: 0 1px 3px rgba(35, 27, 22, 0.03);
+}
+
+.tw-nav-summary {
+  list-style: none;
+}
+
+.tw-nav-summary::-webkit-details-marker {
+  display: none;
+}

@@ -1,0 +1,128 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+const NAV_ITEMS = [
+  { label: "Plan a Trip", href: "/", match: (p: string) => p === "/" || p.startsWith("/plans/") },
+  { label: "Destinations", href: "/destinations", match: (p: string) => p.startsWith("/destinations") },
+  { label: "Agent Network", href: "/agents", match: (p: string) => p.startsWith("/agents") },
+  { label: "How It Works", href: "/#how-it-works", match: () => false },
+  { label: "Saved Trips", href: "/account", match: (p: string) => p.startsWith("/account") },
+] as const;
+
+export function DesktopNav() {
+  const pathname = usePathname();
+
+  return (
+    <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
+      {NAV_ITEMS.map((item) => {
+        const active = item.match(pathname);
+        return (
+          <Link
+            key={item.label}
+            href={item.href}
+            aria-current={active ? "page" : undefined}
+            className={
+              active
+                ? "rounded-lg bg-linen px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-border-warm/70"
+                : "rounded-lg px-3.5 py-2 text-sm font-medium text-ink-secondary transition-colors hover:bg-linen/80 hover:text-ink"
+            }
+          >
+            {item.label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
+export function MobileNav() {
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  return (
+    <div className="relative lg:hidden">
+      <button
+        type="button"
+        aria-label="Toggle navigation menu"
+        aria-expanded={open}
+        aria-controls="mobile-nav-drawer"
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-border-warm bg-surface text-ink transition-colors hover:bg-linen"
+      >
+        {open ? (
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        ) : (
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+        )}
+      </button>
+
+      {open && (
+        <nav
+          id="mobile-nav-drawer"
+          aria-label="Mobile"
+          className="tw-surface-card absolute right-0 mt-2 w-64 rounded-xl p-2"
+        >
+          <p className="px-3 pb-2 pt-1 text-[11px] leading-snug text-ink-muted sm:hidden">
+            One request. Multiple travel agents. One seamless journey.
+          </p>
+          {NAV_ITEMS.map((item) => {
+            const active = item.match(pathname);
+            return (
+              <Link
+                key={item.label}
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setOpen(false)}
+                className={
+                  active
+                    ? "block rounded-lg bg-linen px-3 py-2 text-sm font-semibold text-ink"
+                    : "block rounded-lg px-3 py-2 text-sm font-medium text-ink-secondary hover:bg-linen hover:text-ink"
+                }
+              >
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
+      )}
+    </div>
+  );
+}
