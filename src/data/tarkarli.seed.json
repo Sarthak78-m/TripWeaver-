@@ -1,0 +1,111 @@
+{
+  "slug": "tarkarli",
+  "name": "Tarkarli",
+  "aliases": [
+    "tarkarli beach",
+    "malvan tarkarli",
+    "tarkarli malvan",
+    "devbagh",
+    "sindhudurg coast"
+  ],
+  "region": "Konkan",
+  "state": "Maharashtra",
+  "country": "India",
+  "summary": "Calm Konkan shoreline near Malvan known for clear water, Sindhudurg Fort boat excursions, Devbagh backwaters, and family-friendly pure-veg coastal stays.",
+  "coordinates": {
+    "lat": 16.0389,
+    "lng": 73.4673
+  },
+  "kitchenType": "pure-veg",
+  "dietaryTags": [
+    "pure-veg",
+    "veg",
+    "jain",
+    "vegan"
+  ],
+  "amenities": [
+    "beachside",
+    "pool",
+    "ac",
+    "wifi",
+    "parking"
+  ],
+  "highlights": [
+    {
+      "name": "Tarkarli Beach",
+      "category": "beach",
+      "description": "Wide, low-crowd coastline suited for families, morning walks, and sunset views.",
+      "coordinates": {
+        "lat": 16.0389,
+        "lng": 73.4673
+      },
+      "durationHours": 3
+    },
+    {
+      "name": "Sindhudurg Fort",
+      "category": "heritage",
+      "description": "17th-century Maratha sea fort accessible by short ferry from Malvan Jetty.",
+      "coordinates": {
+        "lat": 16.0422,
+        "lng": 73.4601
+      },
+      "durationHours": 2.5
+    },
+    {
+      "name": "Devbagh Sangam",
+      "category": "backwater",
+      "description": "Confluence of the Karli river and Arabian Sea with calm boat rides.",
+      "coordinates": {
+        "lat": 15.9896,
+        "lng": 73.4894
+      },
+      "durationHours": 2
+    },
+    {
+      "name": "Tsunami Island Water Sports",
+      "category": "activity",
+      "description": "Shallow sandbar hub offering banana boat, jet ski, and kayaking sessions.",
+      "coordinates": {
+        "lat": 15.9951,
+        "lng": 73.4926
+      },
+      "durationHours": 2
+    }
+  ],
+  "dining": [
+    {
+      "name": "Konkan Annapurna Pure Veg",
+      "category": "restaurant",
+      "description": "Dedicated pure-veg Malvani thalis, solkadhi, and Jain-friendly preparations.",
+      "coordinates": {
+        "lat": 16.0414,
+        "lng": 73.4702
+      },
+      "kitchenType": "pure-veg",
+      "dietaryTags": [
+        "pure-veg",
+        "veg",
+        "jain"
+      ]
+    },
+    {
+      "name": "Tarkarli Seafront Satvik Kitchen",
+      "category": "restaurant",
+      "description": "Coastal vegetarian kitchen serving breakfast poha, ghavan, and vegan curries.",
+      "coordinates": {
+        "lat": 16.0372,
+        "lng": 73.4685
+      },
+      "kitchenType": "pure-veg",
+      "dietaryTags": [
+        "pure-veg",
+        "veg",
+        "vegan"
+      ]
+    }
+  ],
+  "bestTimeToVisit": "October - March",
+  "currency": "INR",
+  "avgDailyCostPerPerson": 2200,
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+}
