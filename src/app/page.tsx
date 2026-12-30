@@ -525,147 +525,6 @@ function savePlanToSessionStorage(
   }
 }
 
-const SPECIALIZED_AGENTS = [
-  {
-    name: "Destination Agent",
-    role: "Regional Base & Highlights",
-    description:
-      "Selects the right base town and clusters nearby sights by geography, season, and travel comfort.",
-    icon: (
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11Z" />
-        <circle cx="12" cy="10" r="2.5" />
-      </svg>
-    ),
-  },
-  {
-    name: "Stays Agent",
-    role: "Accommodations & Amenities",
-    description:
-      "Matches family-friendly stays and room counts against preferences like beachside access or swimming pools.",
-    icon: (
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M3 18V8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10" />
-        <path d="M3 14h18" />
-        <path d="M6 14v-2a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2" />
-        <path d="M13 14v-2a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2" />
-        <path d="M3 18v2M21 18v2" />
-      </svg>
-    ),
-  },
-  {
-    name: "Culinary Agent",
-    role: "Dietary & Local Dining",
-    description:
-      "Shortlists pure vegetarian, vegan, and Jain-friendly dining options near your stay and planned stops.",
-    icon: (
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M4 3v7a3 3 0 0 0 6 0V3" />
-        <path d="M7 3v18" />
-        <path d="M17 21V3c2.5 1.5 3.5 4.5 3.5 8h-3.5" />
-      </svg>
-    ),
-  },
-  {
-    name: "Mobility Agent",
-    role: "Routes & Transfers",
-    description:
-      "Coordinates intercity travel, local transfers, and transit buffers to keep daily movement light and practical.",
-    icon: (
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <circle cx="6" cy="18" r="2.5" />
-        <circle cx="18" cy="6" r="2.5" />
-        <path d="M8.5 18H13a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h4.5" />
-      </svg>
-    ),
-  },
-  {
-    name: "Itinerary Agent",
-    role: "Day-by-Day Sequencing",
-    description:
-      "Arranges mornings, rest windows, outings, and evenings into a paced schedule with no overlapping commitments.",
-    icon: (
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <rect x="3" y="5" width="18" height="16" rx="2.5" />
-        <path d="M8 3v4M16 3v4M3 10h18" />
-        <path d="M8 14h4M8 17.5h7" />
-      </svg>
-    ),
-  },
-  {
-    name: "Budget Agent",
-    role: "Cost Reconciliation",
-    description:
-      "Combines stay, dining, and transport estimates against your INR cap and surfaces trade-offs when needed.",
-    icon: (
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M6 5h12M6 9.5h12" />
-        <path d="M9.5 5a4.5 4.5 0 0 1 0 9H6l7.5 6" />
-      </svg>
-    ),
-  },
-] as const;
-
 const HOW_IT_WORKS_STEPS = [
   {
     step: "01",
@@ -675,15 +534,15 @@ const HOW_IT_WORKS_STEPS = [
   },
   {
     step: "02",
-    title: "AI agents coordinate recommendations",
+    title: "Tailored recommendations come together",
     description:
-      "Six domain specialists execute across two passes via SSE streaming so stays, food, routes, timing, and budget stay aligned.",
+      "Stays, dining, routes, daily timing, and budget are organized together so every part of your trip fits smoothly.",
   },
   {
     step: "03",
     title: "Review your personalized travel plan",
     description:
-      "Inspect the reconciled budget, conflicts, optional counter-proposal, and expandable JSON agent handoffs inline.",
+      "Explore your estimated budget breakdown, suggested adjustments, and complete day-wise itinerary in one place.",
   },
 ] as const;
 
@@ -1220,9 +1079,8 @@ export default function HomePage() {
               Where are you traveling?
             </h1>
             <p className="mt-2.5 text-base leading-relaxed text-ink-secondary sm:text-[17px]">
-              Describe your journey once. Six specialized AI agents coordinate
-              destinations, stays, dining, routes, daily pacing, and budget into
-              one calm, unified itinerary.
+              Describe your journey once. Get stays, dining, routes, daily
+              pacing, and budget organized into one calm, unified itinerary.
             </p>
           </div>
 
@@ -2296,59 +2154,6 @@ export default function HomePage() {
           </div>
         </section>
       )}
-
-      {/* Specialized Agents Section */}
-      <section
-        id="agents"
-        className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8"
-      >
-        <div className="mx-auto max-w-2xl text-center">
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent-ink">
-            Agent Architecture
-          </p>
-          <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-            6 Specialized Agents. One Coordinated Journey.
-          </h2>
-          <p className="mt-3 text-sm leading-relaxed text-ink-secondary sm:text-base">
-            Each specialist owns a distinct planning discipline so stays,
-            dietary needs, routes, timing, and budget stay consistent across
-            every day of your trip.
-          </p>
-        </div>
-
-        <div className="mt-12 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {SPECIALIZED_AGENTS.map((agent) => (
-            <article
-              key={agent.name}
-              className="tw-agent-card flex flex-col rounded-2xl p-6 transition-shadow hover:shadow-md"
-            >
-              <div className="flex items-start gap-4">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border-warm bg-linen text-accent-ink">
-                  {agent.icon}
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-ink">
-                    {agent.name}
-                  </h3>
-                  <p className="mt-0.5 text-xs font-medium text-ink-muted">
-                    {agent.role}
-                  </p>
-                </div>
-              </div>
-              <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
-                {agent.description}
-              </p>
-            </article>
-          ))}
-        </div>
-
-        <div className="mx-auto mt-10 max-w-3xl rounded-xl border border-border-warm bg-linen/55 px-5 py-3.5 text-center text-xs leading-relaxed text-ink-secondary">
-          <span className="font-semibold text-ink">Data note:</span>{" "}
-          Coordination runs through <code>POST /api/plans/generate?stream=1</code>.
-          Underlying responses currently combine simulated mocks, a static stay
-          catalog, and deterministic budget arithmetic.
-        </div>
-      </section>
 
       {/* How It Works Section */}
       <section
