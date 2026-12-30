@@ -135,8 +135,7 @@ function LoginContent() {
   function completeSignIn(newSession: UserSession) {
     persistClientSession(newSession);
     setSession(newSession);
-    router.replace(nextPath);
-    router.refresh();
+    window.location.assign(sanitizeNextPath(nextPath));
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -235,6 +234,7 @@ function LoginContent() {
                 {nextPath !== "/" && (
                   <Link
                     href={nextPath}
+                    prefetch={false}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-espresso px-4 py-2.5 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
                   >
                     <span>Continue to {nextPath}</span>
@@ -243,6 +243,7 @@ function LoginContent() {
                 )}
                 <Link
                   href="/"
+                  prefetch={false}
                   className={
                     nextPath !== "/"
                       ? "inline-flex w-full items-center justify-center rounded-xl border border-border-strong bg-surface px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-linen"

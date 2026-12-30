@@ -67,11 +67,12 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${newsreader.variable}`}>
       <body className="flex min-h-screen flex-col bg-ivory font-sans text-ink">
-        <header className="sticky top-0 z-30 border-b border-border-warm bg-ivory/95 backdrop-blur-sm">
+        <header className="pointer-events-auto sticky top-0 z-40 border-b border-border-warm bg-ivory/95 backdrop-blur-sm">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
             <Link
               href="/"
-              className="flex items-center gap-3 rounded-lg focus-visible:outline-offset-4"
+              prefetch={false}
+              className="pointer-events-auto relative z-10 flex items-center gap-3 rounded-lg focus-visible:outline-offset-4"
             >
               <TripWeaverMark />
               <span className="flex flex-col leading-tight">

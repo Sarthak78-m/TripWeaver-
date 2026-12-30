@@ -54,6 +54,19 @@ export function persistClientSession(session: UserSession): void {
 export function readClientSession(): UserSession | null {
   if (typeof window === "undefined") return null;
 
+  const cookieMatch = document.cookie
+    .split("; ")
+    .find((entry) => entry.startsWith(`${AUTH_COOKIE_NAME}=`));
+  if (!cookieMatch) {
+    try {
+      window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
+      window.localStorage.removeItem(AUTH_STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup errors.
+    }
+    return null;
+  }
+
   const rawFromStorage = (() => {
     try {
       return (
@@ -86,11 +99,6 @@ export function readClientSession(): UserSession | null {
       // Fall through to cookie check.
     }
   }
-
-  const cookieMatch = document.cookie
-    .split("; ")
-    .find((entry) => entry.startsWith(`${AUTH_COOKIE_NAME}=`));
-  if (!cookieMatch) return null;
 
   try {
     const rawCookieValue = cookieMatch.slice(AUTH_COOKIE_NAME.length + 1);

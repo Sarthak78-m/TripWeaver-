@@ -39,9 +39,7 @@ export function proxy(request: NextRequest) {
   if (!hasSession) {
     const loginUrl = new URL("/login", request.url);
     const requested = `${pathname}${search}`;
-    if (requested && requested !== "/") {
-      loginUrl.searchParams.set("next", requested);
-    }
+    loginUrl.searchParams.set("next", requested || "/");
     return NextResponse.redirect(loginUrl);
   }
 

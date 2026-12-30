@@ -861,11 +861,11 @@ export function AgentAssistantDrawer() {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col items-end gap-3">
+    <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col items-end gap-3">
       {open && (
         <aside
           aria-label="TripWeaver Travel Assistant"
-          className="tw-surface-card flex max-h-[82vh] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-2xl border border-border-strong shadow-xl"
+          className="tw-surface-card pointer-events-auto flex max-h-[min(82vh,calc(100vh-5.5rem))] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-2xl border border-border-strong shadow-xl"
         >
           {/* Popover Header */}
           <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border-warm bg-linen/75 px-4 py-3">
@@ -1489,7 +1489,7 @@ export function AgentAssistantDrawer() {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-border-strong bg-espresso px-4 py-2.5 text-xs font-semibold text-ivory shadow-lg transition-colors hover:bg-espresso-hover"
+        className="pointer-events-auto inline-flex cursor-pointer items-center gap-2 rounded-full border border-border-strong bg-espresso px-4 py-2.5 text-xs font-semibold text-ivory shadow-lg transition-colors hover:bg-espresso-hover"
       >
         <span className="h-2 w-2 rounded-full bg-amber-300" aria-hidden="true" />
         <span>{open ? "Close Assistant" : "TripWeaver Assistant"}</span>

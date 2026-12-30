@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   clearClientSession,
@@ -597,7 +596,6 @@ function PlusIcon() {
 }
 
 export default function AccountPage() {
-  const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
   const [userSession, setUserSession] = useState<UserSession | null>(null);
 
@@ -656,8 +654,7 @@ export default function AccountPage() {
   function handleSignOut() {
     clearClientSession();
     setUserSession(null);
-    router.replace("/login");
-    router.refresh();
+    window.location.assign("/login");
   }
 
   const tabCounts = useMemo(() => {
@@ -969,6 +966,7 @@ export default function AccountPage() {
             )}
             <Link
               href="/"
+              prefetch={false}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-espresso px-4 py-2 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
             >
               <PlusIcon />

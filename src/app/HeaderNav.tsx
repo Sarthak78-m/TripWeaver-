@@ -10,22 +10,25 @@ const NAV_ITEMS = [
 ] as const;
 
 export function DesktopNav() {
-  const pathname = usePathname();
-  if (pathname === "/login") return null;
+  const pathname = usePathname() ?? "/";
 
   return (
-    <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
+    <nav
+      aria-label="Primary"
+      className="pointer-events-auto relative z-10 hidden items-center gap-1 lg:flex"
+    >
       {NAV_ITEMS.map((item) => {
         const active = item.match(pathname);
         return (
           <Link
             key={item.label}
             href={item.href}
+            prefetch={false}
             aria-current={active ? "page" : undefined}
             className={
               active
-                ? "rounded-lg bg-linen px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-border-warm/70"
-                : "rounded-lg px-3.5 py-2 text-sm font-medium text-ink-secondary transition-colors hover:bg-linen/80 hover:text-ink"
+                ? "pointer-events-auto relative z-10 cursor-pointer rounded-lg bg-linen px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-border-warm/70"
+                : "pointer-events-auto relative z-10 cursor-pointer rounded-lg px-3.5 py-2 text-sm font-medium text-ink-secondary transition-colors hover:bg-linen/80 hover:text-ink"
             }
           >
             {item.label}
@@ -37,14 +40,15 @@ export function DesktopNav() {
 }
 
 export function AccountHeaderLink() {
-  const pathname = usePathname();
-  if (pathname === "/login") return null;
+  const pathname = usePathname() ?? "/";
+  if (pathname === "/login" || pathname.startsWith("/login/")) return null;
 
   return (
     <Link
       href="/account"
+      prefetch={false}
       aria-label="Account"
-      className="flex items-center gap-2 rounded-full border border-border-warm bg-surface px-2.5 py-1.5 text-sm font-medium text-ink transition-colors hover:border-border-strong hover:bg-linen sm:pr-3.5"
+      className="pointer-events-auto relative z-10 flex items-center gap-2 rounded-full border border-border-warm bg-surface px-2.5 py-1.5 text-sm font-medium text-ink transition-colors hover:border-border-strong hover:bg-linen sm:pr-3.5"
     >
       <span className="flex h-7 w-7 items-center justify-center rounded-full bg-linen text-ink-secondary">
         <svg
@@ -68,7 +72,7 @@ export function AccountHeaderLink() {
 }
 
 export function MobileNav() {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "/";
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -84,10 +88,8 @@ export function MobileNav() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
-  if (pathname === "/login") return null;
-
   return (
-    <div className="relative lg:hidden">
+    <div className="pointer-events-auto relative z-20 lg:hidden">
       <button
         type="button"
         aria-label="Toggle navigation menu"
@@ -129,7 +131,7 @@ export function MobileNav() {
         <nav
           id="mobile-nav-drawer"
           aria-label="Mobile"
-          className="tw-surface-card absolute right-0 mt-2 w-64 rounded-xl p-2"
+          className="tw-surface-card pointer-events-auto absolute right-0 z-50 mt-2 w-64 rounded-xl p-2 shadow-lg"
         >
           <p className="px-3 pb-2 pt-1 text-[11px] leading-snug text-ink-muted sm:hidden">
             Thoughtful travel planning. One seamless journey.
@@ -140,12 +142,13 @@ export function MobileNav() {
               <Link
                 key={item.label}
                 href={item.href}
+                prefetch={false}
                 aria-current={active ? "page" : undefined}
                 onClick={() => setOpen(false)}
                 className={
                   active
-                    ? "block rounded-lg bg-linen px-3 py-2 text-sm font-semibold text-ink"
-                    : "block rounded-lg px-3 py-2 text-sm font-medium text-ink-secondary hover:bg-linen hover:text-ink"
+                    ? "pointer-events-auto block rounded-lg bg-linen px-3 py-2 text-sm font-semibold text-ink"
+                    : "pointer-events-auto block rounded-lg px-3 py-2 text-sm font-medium text-ink-secondary hover:bg-linen hover:text-ink"
                 }
               >
                 {item.label}
