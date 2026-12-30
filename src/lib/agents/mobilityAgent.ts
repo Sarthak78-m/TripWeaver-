@@ -1,5 +1,10 @@
-import { normalizeText, toSlug } from "../../data/destinationRepo";
+import {
+  getDestinationBySlug,
+  normalizeText,
+  toSlug,
+} from "../../data/destinationRepo";
 import type { Coordinates, DestinationSpot } from "../../data/types";
+import { computeRouteSummary, type RouteComputationResult } from "../geo/routeService";
 import type {
   AgentProvenance,
   AgentResponse,
@@ -27,24 +32,68 @@ const LOCAL_SPEED_KMH = 30;
 
 const KNOWN_CITY_COORDS: Record<string, Coordinates> = {
   mumbai: { lat: 19.076, lng: 72.8777 },
+  thane: { lat: 19.2183, lng: 72.9781 },
+  "navi mumbai": { lat: 19.033, lng: 73.0297 },
   pune: { lat: 18.5204, lng: 73.8567 },
-  nagpur: { lat: 21.1458, lng: 79.0882 },
+  solapur: { lat: 17.6599, lng: 75.9064 },
   kolhapur: { lat: 16.705, lng: 74.2433 },
+  sangli: { lat: 16.8524, lng: 74.5815 },
+  satara: { lat: 17.6805, lng: 74.0183 },
+  karad: { lat: 17.2895, lng: 74.1817 },
+  nashik: { lat: 19.9975, lng: 73.7898 },
+  aurangabad: { lat: 19.8762, lng: 75.3433 },
+  "chhatrapati sambhajinagar": { lat: 19.8762, lng: 75.3433 },
+  nagpur: { lat: 21.1458, lng: 79.0882 },
   ratnagiri: { lat: 16.9902, lng: 73.312 },
   kudal: { lat: 16.0114, lng: 73.6881 },
   sawantwadi: { lat: 15.9052, lng: 73.8185 },
   malvan: { lat: 16.0604, lng: 73.4664 },
+  tarkarli: { lat: 16.0389, lng: 73.4673 },
+  alibaug: { lat: 18.6414, lng: 72.8722 },
+  ganpatipule: { lat: 17.1449, lng: 73.2665 },
+  lonavala: { lat: 18.7557, lng: 73.4091 },
+  mahabaleshwar: { lat: 17.9307, lng: 73.6477 },
   goa: { lat: 15.4909, lng: 73.8278 },
   panaji: { lat: 15.4909, lng: 73.8278 },
+  belagavi: { lat: 15.8497, lng: 74.4977 },
+  belgaum: { lat: 15.8497, lng: 74.4977 },
+  hubballi: { lat: 15.3647, lng: 75.124 },
   bengaluru: { lat: 12.9716, lng: 77.5946 },
   bangalore: { lat: 12.9716, lng: 77.5946 },
-  hyderabad: { lat: 17.385, lng: 78.4867 },
+  mysuru: { lat: 12.2958, lng: 76.6394 },
+  mysore: { lat: 12.2958, lng: 76.6394 },
+  coorg: { lat: 12.3375, lng: 75.8069 },
+  ooty: { lat: 11.4102, lng: 76.695 },
+  coimbatore: { lat: 11.0168, lng: 76.9558 },
   chennai: { lat: 13.0827, lng: 80.2707 },
-  delhi: { lat: 28.6139, lng: 77.209 },
+  kochi: { lat: 9.9312, lng: 76.2673 },
+  hyderabad: { lat: 17.385, lng: 78.4867 },
+  visakhapatnam: { lat: 17.6868, lng: 83.2185 },
   ahmedabad: { lat: 23.0225, lng: 72.5714 },
+  surat: { lat: 21.1702, lng: 72.8311 },
+  vadodara: { lat: 22.3072, lng: 73.1812 },
+  bhuj: { lat: 23.242, lng: 69.6669 },
+  kutch: { lat: 23.7337, lng: 69.8597 },
+  jaipur: { lat: 26.9124, lng: 75.7873 },
+  udaipur: { lat: 24.5854, lng: 73.7125 },
+  indore: { lat: 22.7196, lng: 75.8577 },
+  bhopal: { lat: 23.2599, lng: 77.4126 },
+  delhi: { lat: 28.6139, lng: 77.209 },
+  "new delhi": { lat: 28.6139, lng: 77.209 },
+  chandigarh: { lat: 30.7333, lng: 76.7794 },
+  dehradun: { lat: 30.3165, lng: 78.0322 },
+  rishikesh: { lat: 30.0869, lng: 78.2676 },
+  manali: { lat: 32.2432, lng: 77.1892 },
+  leh: { lat: 34.1526, lng: 77.5771 },
+  ladakh: { lat: 34.1526, lng: 77.5771 },
+  lucknow: { lat: 26.8467, lng: 80.9462 },
+  varanasi: { lat: 25.3176, lng: 82.9739 },
   kolkata: { lat: 22.5726, lng: 88.3639 },
-  tarkarli: { lat: 16.0389, lng: 73.4673 },
 };
+
+const MAX_GEOCODE_CACHE_ENTRIES = 200;
+const GEOCODE_TIMEOUT_MS = 1500;
+const dynamicOriginCoordsCache = new Map<string, Coordinates | null>();
 
 function haversineKm(a: Coordinates, b: Coordinates): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -59,13 +108,93 @@ function haversineKm(a: Coordinates, b: Coordinates): number {
   return 2 * earthKm * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-function lookupOriginCoordinates(origin: string): Coordinates | null {
+function lookupStaticCityCoordinates(origin: string): Coordinates | null {
   const norm = normalizeText(origin);
   if (!norm) return null;
   if (KNOWN_CITY_COORDS[norm]) return KNOWN_CITY_COORDS[norm];
   for (const [key, coords] of Object.entries(KNOWN_CITY_COORDS)) {
     if (norm.includes(key)) return coords;
   }
+  return null;
+}
+
+async function resolveOriginCoordinates(
+  origin: string,
+  signal?: AbortSignal
+): Promise<Coordinates | null> {
+  const staticMatch = lookupStaticCityCoordinates(origin);
+  if (staticMatch) return staticMatch;
+
+  const norm = normalizeText(origin);
+  if (!norm || norm === "origin city") return null;
+
+  if (dynamicOriginCoordsCache.has(norm)) {
+    return dynamicOriginCoordsCache.get(norm) ?? null;
+  }
+
+  // Check if origin matches any destination record in the repository.
+  try {
+    const repoMatch = await getDestinationBySlug(origin, {
+      fallbackToSeed: false,
+    });
+    if (repoMatch) {
+      dynamicOriginCoordsCache.set(norm, repoMatch.destination.coordinates);
+      return repoMatch.destination.coordinates;
+    }
+  } catch {
+    // Continue to dynamic geocoding fallback.
+  }
+
+  // Dynamic geocoding via OpenStreetMap Nominatim with short timeout.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEOCODE_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(origin.trim())}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "TripWeaver/1.0 (route-estimation)",
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      const results = (await res.json()) as Array<{
+        lat?: string;
+        lon?: string;
+      }>;
+      const first = results[0];
+      const lat = first?.lat ? Number.parseFloat(first.lat) : Number.NaN;
+      const lng = first?.lon ? Number.parseFloat(first.lon) : Number.NaN;
+      if (
+        Number.isFinite(lat) &&
+        lat >= -90 &&
+        lat <= 90 &&
+        Number.isFinite(lng) &&
+        lng >= -180 &&
+        lng <= 180
+      ) {
+        const coords: Coordinates = { lat, lng };
+        if (dynamicOriginCoordsCache.size >= MAX_GEOCODE_CACHE_ENTRIES) {
+          const oldestKey = dynamicOriginCoordsCache.keys().next().value;
+          if (oldestKey !== undefined) dynamicOriginCoordsCache.delete(oldestKey);
+        }
+        dynamicOriginCoordsCache.set(norm, coords);
+        return coords;
+      }
+    }
+  } catch {
+    // Gracefully fall back if offline or timed out.
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onAbort);
+  }
+
   return null;
 }
 
@@ -112,7 +241,9 @@ function selectVehicleSpec(guests: number): {
 
 function buildMobilityPlan(
   ctx: ResolvedDestinationContext,
-  request: TripRequest
+  request: TripRequest,
+  originCoords: Coordinates | null,
+  routeSummary: RouteComputationResult
 ): {
   originCoordinates: Coordinates | null;
   distanceFromOriginKm: number | null;
@@ -125,25 +256,10 @@ function buildMobilityPlan(
 } {
   const { destination } = ctx;
   const originLabel = request.origin.trim() || "Origin City";
-  const originCoords = lookupOriginCoordinates(originLabel);
   const vehicleSpec = selectVehicleSpec(Math.max(1, request.guests));
 
-  const distanceFromOriginKm = originCoords
-    ? Number(
-        (
-          haversineKm(originCoords, destination.coordinates) *
-          ROAD_DISTANCE_FACTOR
-        ).toFixed(1)
-      )
-    : null;
-
-  const outboundDurationMin =
-    distanceFromOriginKm !== null
-      ? Math.max(
-          30,
-          Math.round((distanceFromOriginKm / HIGHWAY_SPEED_KMH) * 60)
-        )
-      : 180;
+  const distanceFromOriginKm = routeSummary.distanceKm;
+  const outboundDurationMin = routeSummary.durationMinutes;
   const outboundBufferMin =
     outboundDurationMin >= 360 ? 60 : outboundDurationMin >= 180 ? 45 : 30;
   const outboundTotalMin = outboundDurationMin + outboundBufferMin;
@@ -290,8 +406,22 @@ export async function runMobilityAgent(
   runtime?: AgentRuntimeOptions
 ): Promise<AgentResponse<MobilityPayload>> {
   const startedAt = performance.now();
-  const ctx = await resolveDestinationContext(request.destination);
-  const plan = buildMobilityPlan(ctx, request);
+  const [ctx, originCoords] = await Promise.all([
+    resolveDestinationContext(request.destination),
+    resolveOriginCoordinates(request.origin, runtime?.signal),
+  ]);
+  const routeSummary = await computeRouteSummary({
+    originName: request.origin.trim() || "Solapur",
+    originCoords,
+    destinationName: ctx.destination.name,
+    destinationCoords: ctx.destination.coordinates,
+    stops: ctx.destination.highlights.slice(0, 4).map((spot) => ({
+      name: spot.name,
+      coordinates: spot.coordinates,
+    })),
+    signal: runtime?.signal,
+  });
+  const plan = buildMobilityPlan(ctx, request, originCoords, routeSummary);
   const baseConfidence =
     plan.originCoordinates !== null
       ? ctx.source === "db"
@@ -363,9 +493,9 @@ export async function runMobilityAgent(
       agentId: "mobility",
       severity: "info",
       code: "MOBILITY_ORIGIN_COORDS_UNKNOWN",
-      message: `Coordinates for origin "${payload.origin}" were not in the lookup table; using conservative 180m + 45m buffer estimate.`,
+      message: `Travel time from "${payload.origin}" uses a standard regional estimate.`,
       resolution:
-        "Supply a major hub city or confirm exact departure time manually.",
+        "Confirm your exact pickup time and route based on your starting address.",
     });
   }
 

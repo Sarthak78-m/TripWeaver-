@@ -1,4 +1,10 @@
-import type { AgentId, AgentStatus, Conflict } from "../types";
+import type {
+  AgentId,
+  AgentProvenance,
+  AgentStatus,
+  BudgetPayload,
+  Conflict,
+} from "../types";
 import type { DestinationSource } from "./schemas";
 
 export type PlanEventType =
@@ -49,23 +55,16 @@ export interface PlanCompletePayload {
   planId: string;
   destination: string;
   slug: string;
-  destinationSource: DestinationSource;
-  fallbackApplied: boolean;
+  destinationSource?: DestinationSource;
+  fallbackApplied?: boolean;
   itinerary: unknown;
   agents: Record<string, unknown>;
-  provenance: Array<{
-    agentId: AgentId;
-    source: string;
-    timestamp: string;
-    confidence?: number;
-    durationMs?: number;
-    version?: string;
-    mode?: string;
-  }>;
+  provenance: Array<AgentProvenance & { agentId: AgentId }>;
   resolvedConflicts: ConflictResolvedPayload[];
   unresolvedConflicts: Conflict[];
   negotiationRounds: number;
   summary: string;
+  reconciledBudget?: BudgetPayload;
 }
 
 export interface PlanErrorPayload {
@@ -95,8 +94,8 @@ interface PlanChannel {
   updatedAt: number;
 }
 
-const DEFAULT_BUFFER_SIZE = 200;
-const DEFAULT_MAX_PLANS = 100;
+export const DEFAULT_BUFFER_SIZE = 200;
+export const DEFAULT_MAX_PLANS = 100;
 
 export class PlanEventBus {
   private readonly channels = new Map<string, PlanChannel>();

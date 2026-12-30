@@ -1,7 +1,32 @@
-import { runBudgetAgent } from "./agents/budgetAgent";
+import {
+  applyBudgetCounterProposal,
+  buildFallbackBudgetPayload,
+  collectPlanConflicts,
+  runBudgetAgent,
+} from "./agents/budgetAgent";
+import { runCulinaryAgent } from "./agents/culinaryAgent";
+import { runDestinationAgent } from "./agents/destinationAgent";
+import {
+  resolveItineraryConflictPatch,
+  runItineraryAgent,
+} from "./agents/itineraryAgent";
+import {
+  resolveDestinationContext,
+  type ResolvedDestinationContext,
+} from "./agents/llmClient";
+import { runMobilityAgent } from "./agents/mobilityAgent";
+import {
+  publishPlanEvent,
+  type ConflictResolvedPayload,
+  type NegotiationRoundPayload,
+  type PlanCompletePayload,
+} from "./agents/planEventBus";
+import type { CulinaryVenue, ItineraryPayload } from "./agents/schemas";
 import { runStaysAgent } from "./agents/staysAgent";
 import type {
+  AgentExecutionContext,
   AgentId,
+  AgentOverrides,
   AgentProvenance,
   AgentResponse,
   AgentStatus,
@@ -14,21 +39,71 @@ import type {
   TripRequest,
 } from "./types";
 
-const COORDINATOR_VERSION = "2.1.0";
+export type {
+  AgentExecutionContext,
+  AgentOverrides,
+  BudgetAgentOverride,
+  ItineraryAgentOverride,
+  Pass1AgentOverride,
+} from "./types";
+
+const COORDINATOR_VERSION = "2.2.0";
 const DEFAULT_AGENT_TIMEOUT_MS = 8000;
 const MAX_TRANSIENT_RETRIES = 1;
+const MAX_NEGOTIATION_ROUNDS = 3;
+
+const UNIFIED_AGENT_PARTICIPANTS: AgentId[] = [
+  "destination",
+  "stays",
+  "culinary",
+  "mobility",
+  "itinerary",
+  "budget",
+];
 
 export interface OrchestratorRuntimeOpts {
+  /** Strictly ephemeral in-memory BYOK key; never logged, persisted, or serialized. */
   byokKey?: string;
+  planId?: string;
   agentTimeoutMs?: number;
   applyCounterProposal?: boolean;
+  allowLiveLlm?: boolean;
+  useMockAgents?: boolean;
+  overrides?: AgentOverrides;
+  signal?: AbortSignal;
   onEvent?: (event: SSEEvent) => void;
+  onAgentResponse?: (
+    response: AgentResponse<unknown>,
+    meta: { destinationContext: ResolvedDestinationContext }
+  ) => void;
+  onNegotiationRound?: (round: NegotiationRoundPayload) => void;
+  onConflictResolved?: (resolved: ConflictResolvedPayload) => void;
 }
+
+export const DEFAULT_AGENT_OVERRIDES: Required<AgentOverrides> = {
+  destination: (request, context) => runDestinationAgent(request, context),
+  stays: (request, context) =>
+    runStaysAgent(request, {
+      ...(context?.signal ? { signal: context.signal } : {}),
+      ...(context?.byokKey ? { byokKey: context.byokKey } : {}),
+      ...(context?.byokProvider ? { byokProvider: context.byokProvider } : {}),
+    }),
+  culinary: (request, context) => runCulinaryAgent(request, context),
+  mobility: (request, context) => runMobilityAgent(request, context),
+  itinerary: (request, pass1Responses, context) =>
+    runItineraryAgent(request, pass1Responses, context),
+  budget: (input, context) =>
+    runBudgetAgent({
+      ...input,
+      ...(context?.signal ? { signal: context.signal } : {}),
+      ...(context?.byokKey ? { byokKey: context.byokKey } : {}),
+    }),
+};
 
 type ProvenanceMode = "dynamic-mock" | "agent";
 
 type ProvenanceWithMode = AgentProvenance & {
-  mode: ProvenanceMode;
+  mode: string;
   durationMs: number;
   version: string;
 };
@@ -59,7 +134,7 @@ function withProvenanceMeta(
     const existing = entry as Partial<ProvenanceWithMode>;
     return {
       ...entry,
-      mode,
+      mode: typeof existing.mode === "string" ? existing.mode : mode,
       durationMs: typeof existing.durationMs === "number" ? existing.durationMs : durationMs,
       version: typeof existing.version === "string" ? existing.version : COORDINATOR_VERSION,
     };
@@ -72,12 +147,10 @@ function withProvenanceMeta(
 
 function makeDegradedResponse(
   agentId: AgentId,
-  error: unknown,
+  _error: unknown,
   mode: ProvenanceMode = "agent",
   durationMs = 0
 ): AgentResponse<null> {
-  const message =
-    error instanceof Error ? error.message : "Agent execution degraded";
   return {
     agentId,
     status: "degraded" as AgentStatus,
@@ -89,23 +162,74 @@ function makeDegradedResponse(
         agentId,
         severity: "warning",
         code: "AGENT_DEGRADED",
-        message: `${agentId} agent degraded: ${message}`,
-        resolution: "Fallback defaults applied; retry or inspect agent status.",
+        message: "Some details were unavailable; standard defaults were applied.",
+        resolution: "Review the plan details or try again.",
       },
     ],
     provenance: [
-      makeProvenance(`tripweaver:${agentId}:fallback`, mode, 0.2, durationMs),
+      makeProvenance("tripweaver", mode, 0.2, durationMs),
     ],
+  };
+}
+
+function sanitizeConflictForClient(conflict: Conflict): Conflict {
+  if (conflict.code === "DESTINATION_SEED_FALLBACK") {
+    return {
+      ...conflict,
+      message: "Showing regional reference details for this destination.",
+      resolution: "Review highlights and dining options before confirming.",
+    };
+  }
+  return conflict;
+}
+
+function sanitizeAgentResponseForClient(
+  response: AgentResponse<unknown>
+): AgentResponse<unknown> {
+  let payload = response.payload;
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const rest = { ...(payload as Record<string, unknown>) };
+    delete rest.source;
+    delete rest.fallbackApplied;
+    delete rest.byokKey;
+    delete rest.apiKey;
+    payload = rest;
+  }
+
+  return {
+    ...response,
+    constraintsApplied: response.constraintsApplied.filter(
+      (c) => !c.startsWith("source:") && !c.toLowerCase().includes("byok")
+    ),
+    payload,
+    conflicts: response.conflicts.map(sanitizeConflictForClient),
+    provenance: response.provenance.map((entry) => ({
+      source: "tripweaver",
+      timestamp: entry.timestamp,
+      ...(typeof entry.confidence === "number"
+        ? { confidence: entry.confidence }
+        : {}),
+    })),
   };
 }
 
 async function runWithTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
-  agentId: AgentId
+  agentId: AgentId,
+  externalSignal?: AbortSignal
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const onExternalAbort = () => controller.abort();
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
 
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -120,6 +244,9 @@ async function runWithTimeout<T>(
     if (timer !== undefined) {
       clearTimeout(timer);
     }
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -127,14 +254,20 @@ async function executeAgentWithGuard(
   agentId: AgentId,
   mode: ProvenanceMode,
   timeoutMs: number,
-  fn: (signal: AbortSignal) => Promise<AgentResponse<unknown>>
+  fn: (signal: AbortSignal) => Promise<AgentResponse<unknown>>,
+  externalSignal?: AbortSignal
 ): Promise<AgentResponse<unknown>> {
   const startedAt = performance.now();
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
     try {
-      const response = await runWithTimeout(fn, timeoutMs, agentId);
+      const response = await runWithTimeout(
+        fn,
+        timeoutMs,
+        agentId,
+        externalSignal
+      );
       const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
       return withProvenanceMeta(response, mode, durationMs);
     } catch (err) {
@@ -416,24 +549,250 @@ async function runMockItineraryAgent(
   };
 }
 
-function buildFallbackBudget(request: TripRequest): BudgetPayload {
+function isNegotiableItineraryPayload(
+  payload: unknown
+): payload is ItineraryPayload {
+  if (!payload || typeof payload !== "object") return false;
+  const candidate = payload as Partial<ItineraryPayload>;
+  return (
+    Array.isArray(candidate.days) &&
+    candidate.days.length > 0 &&
+    candidate.days.every(
+      (day) =>
+        day &&
+        typeof day === "object" &&
+        Array.isArray((day as { blocks?: unknown }).blocks) &&
+        (day as { blocks: unknown[] }).blocks.length > 0
+    )
+  );
+}
+
+function extractCulinaryVenues(
+  pass1Responses: AgentResponse<unknown>[]
+): CulinaryVenue[] {
+  const culinaryPayload = pass1Responses.find((r) => r.agentId === "culinary")
+    ?.payload as { venues?: unknown[] } | undefined;
+  if (!Array.isArray(culinaryPayload?.venues)) return [];
+  return culinaryPayload.venues.filter(
+    (v): v is CulinaryVenue =>
+      Boolean(v && typeof v === "object" && "kitchenType" in v && "name" in v)
+  );
+}
+
+interface NegotiationOutcome {
+  itineraryResponse: AgentResponse<unknown>;
+  currentItinerary: unknown;
+  openConflicts: Conflict[];
+  resolvedConflicts: ConflictResolvedPayload[];
+  roundsExecuted: number;
+}
+
+function runNegotiationRounds(
+  request: TripRequest,
+  pass1Responses: AgentResponse<unknown>[],
+  initialItineraryResponse: AgentResponse<unknown>,
+  runtimeOpts?: OrchestratorRuntimeOpts
+): NegotiationOutcome {
+  let currentItinerary: unknown = initialItineraryResponse.payload;
+  let openConflicts: Conflict[] = [...initialItineraryResponse.conflicts];
+  const resolvedConflicts: ConflictResolvedPayload[] = [];
+  let roundsExecuted = 0;
+
+  if (!isNegotiableItineraryPayload(currentItinerary)) {
+    return {
+      itineraryResponse: initialItineraryResponse,
+      currentItinerary,
+      openConflicts,
+      resolvedConflicts,
+      roundsExecuted,
+    };
+  }
+
+  const culinaryVenues = extractCulinaryVenues(pass1Responses);
+  let negotiableItinerary: ItineraryPayload = currentItinerary;
+
+  for (let round = 1; round <= MAX_NEGOTIATION_ROUNDS; round++) {
+    roundsExecuted = round;
+    const roundOpenSnapshot = [...openConflicts];
+
+    runtimeOpts?.onNegotiationRound?.({
+      round,
+      participants: UNIFIED_AGENT_PARTICIPANTS,
+      openConflicts: roundOpenSnapshot.map(sanitizeConflictForClient),
+      summary:
+        roundOpenSnapshot.length === 0
+          ? "Itinerary preferences aligned."
+          : "Reconciling schedule and dining notes.",
+    });
+
+    if (roundOpenSnapshot.length === 0) {
+      break;
+    }
+
+    const nextOpen: Conflict[] = [];
+    let patchedThisRound = 0;
+
+    for (const conflict of roundOpenSnapshot) {
+      const patchResult = resolveItineraryConflictPatch(
+        negotiableItinerary,
+        conflict,
+        {
+          culinaryVenues,
+          pace: request.pace,
+        }
+      );
+
+      if (patchResult.patched) {
+        negotiableItinerary = patchResult.itinerary;
+        currentItinerary = patchResult.itinerary;
+        patchedThisRound++;
+        const resolvedPayload: ConflictResolvedPayload = {
+          conflictId: conflict.id,
+          code: conflict.code,
+          resolution: patchResult.resolution,
+          winningAgent: patchResult.winningAgent,
+          before: patchResult.before,
+          after: patchResult.after,
+        };
+        resolvedConflicts.push(resolvedPayload);
+        runtimeOpts?.onConflictResolved?.(resolvedPayload);
+      } else {
+        nextOpen.push(conflict);
+      }
+    }
+
+    openConflicts = nextOpen;
+    if (openConflicts.length === 0 || patchedThisRound === 0) {
+      break;
+    }
+  }
+
+  const hasRemainingConflict = openConflicts.some(
+    (c) => c.severity === "warning" || c.severity === "blocking"
+  );
+  const reconciledStatus: AgentStatus =
+    initialItineraryResponse.status === "error"
+      ? "error"
+      : hasRemainingConflict
+        ? "conflict"
+        : "success";
+
   return {
-    currency: "INR",
-    total: 0,
-    perPerson: 0,
-    breakdown: { stays: 0, mobility: 0, culinary: 0, itinerary: 0 },
-    overCap: false,
-    variance: request.budgetCap ? -request.budgetCap : 0,
+    itineraryResponse: {
+      ...initialItineraryResponse,
+      status: reconciledStatus,
+      payload: currentItinerary,
+      conflicts: openConflicts,
+    },
+    currentItinerary,
+    openConflicts,
+    resolvedConflicts,
+    roundsExecuted,
   };
 }
 
-export async function runTripOrchestrator(
+function adaptCulinaryResponseForPlanResult(
+  response: AgentResponse<unknown>,
+  request: TripRequest
+): AgentResponse<unknown> {
+  if (
+    response.agentId !== "culinary" ||
+    !response.payload ||
+    typeof response.payload !== "object"
+  ) {
+    return response;
+  }
+
+  const payload = response.payload as Record<string, unknown>;
+  const rawVenues = Array.isArray(payload.venues) ? payload.venues : [];
+  const hasObjectVenues = rawVenues.some((v) => typeof v !== "string");
+  const hasDietary = Array.isArray(payload.dietary);
+
+  if (!hasObjectVenues && hasDietary) {
+    return response;
+  }
+
+  const venues = rawVenues.map((v) => {
+    if (typeof v === "string") return v;
+    if (v && typeof v === "object") {
+      const rec = v as { name?: unknown; kitchenType?: unknown };
+      const name =
+        typeof rec.name === "string" && rec.name.trim()
+          ? rec.name.trim()
+          : "Local Dining Venue";
+      const kitchenType =
+        typeof rec.kitchenType === "string" && rec.kitchenType.trim()
+          ? ` (${rec.kitchenType.trim()})`
+          : "";
+      return `${name}${kitchenType}`;
+    }
+    return String(v);
+  });
+
+  const dietary = hasDietary
+    ? (payload.dietary as string[])
+    : Array.isArray(payload.requestedDietary)
+      ? (payload.requestedDietary as string[])
+      : normalizeStringArray(request.dietary);
+
+  return {
+    ...response,
+    payload: {
+      ...payload,
+      dietary,
+      venues,
+      ...(hasObjectVenues ? { venueDetails: rawVenues } : {}),
+    },
+  };
+}
+
+function resolvePass1Handler(
+  agentId: "destination" | "stays" | "culinary" | "mobility",
+  runtimeOpts?: OrchestratorRuntimeOpts
+): {
+  mode: ProvenanceMode;
+  handler: (
+    request: TripRequest,
+    context?: AgentExecutionContext
+  ) => Promise<AgentResponse<unknown>>;
+} {
+  const customOverride = runtimeOpts?.overrides?.[agentId];
+  if (customOverride) {
+    return { mode: "agent", handler: customOverride };
+  }
+
+  if (!runtimeOpts?.useMockAgents) {
+    const defaultModule = DEFAULT_AGENT_OVERRIDES[agentId];
+    if (defaultModule) {
+      return { mode: "agent", handler: defaultModule };
+    }
+  }
+
+  const mockFallbacks = {
+    destination: runMockDestinationAgent,
+    stays: runStaysAgent,
+    culinary: runMockCulinaryAgent,
+    mobility: runMockMobilityAgent,
+  } as const;
+
+  return {
+    mode: agentId === "stays" ? "agent" : "dynamic-mock",
+    handler: (request) => mockFallbacks[agentId](request),
+  };
+}
+
+async function executeUnifiedOrchestration(
   request: TripRequest,
   runtimeOpts?: OrchestratorRuntimeOpts
-): Promise<PlanGenerateResult> {
-  // Keep BYOK key strictly scoped to server execution; never persist or return it.
-  const _hasByokInExecutionScope = Boolean(runtimeOpts?.byokKey?.trim());
-  void _hasByokInExecutionScope;
+): Promise<{
+  planResult: PlanGenerateResult;
+  rawResponses: AgentResponse<unknown>[];
+  destinationContext: ResolvedDestinationContext;
+  negotiation: NegotiationOutcome;
+}> {
+  // Keep BYOK key strictly scoped to server execution; never log, persist, or serialize it.
+  const ephemeralByokKey = runtimeOpts?.byokKey?.trim() || undefined;
+  const planId = runtimeOpts?.planId?.trim() || crypto.randomUUID();
 
   const timeoutMs =
     typeof runtimeOpts?.agentTimeoutMs === "number" &&
@@ -444,37 +803,75 @@ export async function runTripOrchestrator(
   const applyCounterProposal = Boolean(runtimeOpts?.applyCounterProposal);
 
   const normalizedRequest = normalizeTripRequest(request);
+  const destinationContext = await resolveDestinationContext(
+    normalizedRequest.destination
+  );
+  const buildAgentContext = (signal: AbortSignal): AgentExecutionContext => ({
+    ...(ephemeralByokKey ? { byokKey: ephemeralByokKey } : {}),
+    ...(normalizedRequest.byokProvider
+      ? { byokProvider: normalizedRequest.byokProvider }
+      : {}),
+    timeoutMs,
+    signal,
+    ...(runtimeOpts?.allowLiveLlm !== undefined
+      ? { allowLiveLlm: runtimeOpts.allowLiveLlm }
+      : {}),
+  });
+
   const emit = (event: SSEEvent) => {
     runtimeOpts?.onEvent?.(event);
   };
 
   // Pass 1: independent domain agents in parallel via Promise.allSettled
+  const pass1AgentIds: Array<"destination" | "stays" | "culinary" | "mobility"> = [
+    "destination",
+    "stays",
+    "culinary",
+    "mobility",
+  ];
   const pass1Specs: {
     agentId: AgentId;
     mode: ProvenanceMode;
     run: (signal: AbortSignal) => Promise<AgentResponse<unknown>>;
-  }[] = [
-    {
-      agentId: "destination",
-      mode: "dynamic-mock",
-      run: () => runMockDestinationAgent(normalizedRequest),
+  }[] = pass1AgentIds.map((agentId) => {
+    const resolved = resolvePass1Handler(agentId, runtimeOpts);
+    return {
+      agentId,
+      mode: resolved.mode,
+      run: (signal) =>
+        resolved.handler(normalizedRequest, buildAgentContext(signal)),
+    };
+  });
+
+  const PROGRESS_MESSAGES: Record<
+    AgentId,
+    { running: string; complete: string }
+  > = {
+    destination: {
+      running: "Checking destination highlights...",
+      complete: "Destination highlights ready.",
     },
-    {
-      agentId: "stays",
-      mode: "agent",
-      run: () => runStaysAgent(normalizedRequest),
+    stays: {
+      running: "Checking stay options and room capacity...",
+      complete: "Stay recommendations ready.",
     },
-    {
-      agentId: "culinary",
-      mode: "dynamic-mock",
-      run: () => runMockCulinaryAgent(normalizedRequest),
+    culinary: {
+      running: "Reviewing dining options...",
+      complete: "Dining options ready.",
     },
-    {
-      agentId: "mobility",
-      mode: "dynamic-mock",
-      run: () => runMockMobilityAgent(normalizedRequest),
+    mobility: {
+      running: "Estimating routes and transfers...",
+      complete: "Route plan ready.",
     },
-  ];
+    itinerary: {
+      running: "Building day-by-day itinerary...",
+      complete: "Itinerary ready.",
+    },
+    budget: {
+      running: "Reconciling trip budget...",
+      complete: "Budget estimate ready.",
+    },
+  };
 
   for (const spec of pass1Specs) {
     emit({
@@ -482,7 +879,7 @@ export async function runTripOrchestrator(
       agentId: spec.agentId,
       status: "running",
       progress: 15,
-      message: `[Pass 1] Running ${spec.agentId} agent...`,
+      message: PROGRESS_MESSAGES[spec.agentId].running,
       timestamp: new Date().toISOString(),
     });
   }
@@ -493,7 +890,8 @@ export async function runTripOrchestrator(
         spec.agentId,
         spec.mode,
         timeoutMs,
-        spec.run
+        spec.run,
+        runtimeOpts?.signal
       );
       const eventStatus: Exclude<AgentStatus, "conflict"> =
         res.status === "error" ? "error" : "success";
@@ -502,17 +900,18 @@ export async function runTripOrchestrator(
         agentId: res.agentId,
         status: eventStatus,
         progress: 100,
-        message: `[Pass 1] Completed ${res.agentId} (${res.status}).`,
+        message: PROGRESS_MESSAGES[res.agentId].complete,
         timestamp: new Date().toISOString(),
       });
       for (const conflict of res.conflicts) {
         emit({
           type: "agent:conflict",
           agentId: res.agentId,
-          conflict,
+          conflict: sanitizeConflictForClient(conflict),
           timestamp: new Date().toISOString(),
         });
       }
+      runtimeOpts?.onAgentResponse?.(res, { destinationContext });
       return res;
     })
   );
@@ -523,29 +922,54 @@ export async function runTripOrchestrator(
       : makeDegradedResponse(pass1Specs[idx].agentId, settled.reason, pass1Specs[idx].mode)
   );
 
-  // Pass 2: itinerary sized to days/pace using Pass 1, then budget reconciliation
+  // Pass 2: itinerary sized to days/pace using Pass 1, negotiation rounds, then budget reconciliation
   emit({
     type: "agent:progress",
     agentId: "itinerary",
     status: "running",
     progress: 30,
-    message: "[Pass 2] Building itinerary from Pass 1 outputs...",
+    message: PROGRESS_MESSAGES.itinerary.running,
     timestamp: new Date().toISOString(),
   });
 
-  const itineraryResponse = await executeAgentWithGuard(
+  const itineraryOverride =
+    runtimeOpts?.overrides?.itinerary ??
+    (!runtimeOpts?.useMockAgents ? DEFAULT_AGENT_OVERRIDES.itinerary : undefined);
+  const itineraryMode: ProvenanceMode = itineraryOverride ? "agent" : "dynamic-mock";
+
+  const initialItineraryResponse = await executeAgentWithGuard(
     "itinerary",
-    "dynamic-mock",
+    itineraryMode,
     timeoutMs,
-    () => runMockItineraryAgent(normalizedRequest, pass1Responses)
+    (signal) =>
+      itineraryOverride
+        ? itineraryOverride(
+            normalizedRequest,
+            pass1Responses,
+            buildAgentContext(signal)
+          )
+        : runMockItineraryAgent(normalizedRequest, pass1Responses),
+    runtimeOpts?.signal
   );
+
+  runtimeOpts?.onAgentResponse?.(initialItineraryResponse, {
+    destinationContext,
+  });
+
+  const negotiation = runNegotiationRounds(
+    normalizedRequest,
+    pass1Responses,
+    initialItineraryResponse,
+    runtimeOpts
+  );
+  const itineraryResponse = negotiation.itineraryResponse;
 
   emit({
     type: "agent:progress",
     agentId: "itinerary",
     status: itineraryResponse.status === "error" ? "error" : "success",
     progress: 100,
-    message: `[Pass 2] Completed itinerary (${itineraryResponse.status}).`,
+    message: PROGRESS_MESSAGES.itinerary.complete,
     timestamp: new Date().toISOString(),
   });
 
@@ -553,7 +977,7 @@ export async function runTripOrchestrator(
     emit({
       type: "agent:conflict",
       agentId: "itinerary",
-      conflict,
+      conflict: sanitizeConflictForClient(conflict),
       timestamp: new Date().toISOString(),
     });
   }
@@ -563,73 +987,43 @@ export async function runTripOrchestrator(
     agentId: "budget",
     status: "running",
     progress: 50,
-    message: "[Pass 2] Reconciling costs against budgetCap...",
+    message: PROGRESS_MESSAGES.budget.running,
     timestamp: new Date().toISOString(),
   });
+
+  const budgetOverride =
+    runtimeOpts?.overrides?.budget ?? DEFAULT_AGENT_OVERRIDES.budget;
 
   let budgetResponse = (await executeAgentWithGuard(
     "budget",
     "agent",
     timeoutMs,
-    () =>
-      runBudgetAgent({
-        request: normalizedRequest,
-        pass1Responses: [...pass1Responses, itineraryResponse],
-      })
+    (signal) =>
+      budgetOverride(
+        {
+          request: normalizedRequest,
+          pass1Responses: [...pass1Responses, itineraryResponse],
+        },
+        buildAgentContext(signal)
+      ),
+    runtimeOpts?.signal
   )) as AgentResponse<BudgetPayload | null>;
 
-  if (
-    applyCounterProposal &&
-    budgetResponse.payload?.overCap &&
-    budgetResponse.payload.counterProposal
-  ) {
-    const prevPayload = budgetResponse.payload;
-    const proposal = prevPayload.counterProposal!;
-    const budgetCap = normalizedRequest.budgetCap;
-    const resolvedVariance =
-      typeof budgetCap === "number" && Number.isFinite(budgetCap)
-        ? Number((proposal.adjustedTotal - budgetCap).toFixed(2))
-        : 0;
-
-    const resolutionConflict: Conflict = {
-      id: "budget-counter-proposal-applied",
-      agentId: "budget",
-      severity: "info",
-      code: "BUDGET_COUNTER_PROPOSAL_APPLIED",
-      message: `Counter-proposal applied: reduced total from ${prevPayload.currency} ${prevPayload.total.toLocaleString("en-IN")} to ${prevPayload.currency} ${proposal.adjustedTotal.toLocaleString("en-IN")}.`,
-      resolution: proposal.changes.join(" "),
-    };
-
-    budgetResponse = {
-      ...budgetResponse,
-      status: "success",
-      constraintsApplied: [
-        ...budgetResponse.constraintsApplied,
-        "counterProposalApplied:true",
-      ],
-      payload: {
-        ...prevPayload,
-        total: proposal.adjustedTotal,
-        perPerson: proposal.adjustedPerPerson,
-        overCap:
-          typeof budgetCap === "number"
-            ? proposal.adjustedTotal > budgetCap
-            : false,
-        variance: resolvedVariance,
-      },
-      conflicts: [
-        ...budgetResponse.conflicts.filter((c) => c.code !== "BUDGET_OVER_CAP"),
-        resolutionConflict,
-      ],
-    };
+  if (applyCounterProposal && budgetResponse.payload) {
+    budgetResponse = applyBudgetCounterProposal(
+      budgetResponse as AgentResponse<BudgetPayload>,
+      normalizedRequest.budgetCap
+    );
   }
+
+  runtimeOpts?.onAgentResponse?.(budgetResponse, { destinationContext });
 
   emit({
     type: "agent:progress",
     agentId: "budget",
     status: budgetResponse.status === "error" ? "error" : "success",
     progress: 100,
-    message: `[Pass 2] Completed budget (${budgetResponse.status}).`,
+    message: PROGRESS_MESSAGES.budget.complete,
     timestamp: new Date().toISOString(),
   });
 
@@ -637,22 +1031,31 @@ export async function runTripOrchestrator(
     emit({
       type: "agent:conflict",
       agentId: "budget",
-      conflict,
+      conflict: sanitizeConflictForClient(conflict),
       timestamp: new Date().toISOString(),
     });
   }
 
-  const responses: AgentResponse<unknown>[] = [
+  const rawResponses: AgentResponse<unknown>[] = [
     ...pass1Responses,
     itineraryResponse,
     budgetResponse,
   ];
-  const conflicts: Conflict[] = responses.flatMap((r) => r.conflicts);
+  const responses: AgentResponse<unknown>[] = [
+    ...pass1Responses.map((resp) =>
+      sanitizeAgentResponseForClient(
+        adaptCulinaryResponseForPlanResult(resp, normalizedRequest)
+      )
+    ),
+    sanitizeAgentResponseForClient(itineraryResponse),
+    sanitizeAgentResponseForClient(budgetResponse),
+  ];
+  const conflicts: Conflict[] = collectPlanConflicts(responses);
   const reconciledBudget =
-    budgetResponse.payload ?? buildFallbackBudget(normalizedRequest);
+    budgetResponse.payload ?? buildFallbackBudgetPayload(normalizedRequest);
 
-  const result: PlanGenerateResult = {
-    planId: crypto.randomUUID(),
+  const planResult: PlanGenerateResult = {
+    planId,
     generatedAt: new Date().toISOString(),
     requestEcho: normalizedRequest,
     responses,
@@ -662,11 +1065,24 @@ export async function runTripOrchestrator(
 
   emit({
     type: "agent:complete",
-    result,
+    result: planResult,
     timestamp: new Date().toISOString(),
   });
 
-  return result;
+  return {
+    planResult,
+    rawResponses,
+    destinationContext,
+    negotiation,
+  };
+}
+
+export async function runTripOrchestrator(
+  request: TripRequest,
+  runtimeOpts?: OrchestratorRuntimeOpts
+): Promise<PlanGenerateResult> {
+  const { planResult } = await executeUnifiedOrchestration(request, runtimeOpts);
+  return planResult;
 }
 
 export async function streamTripOrchestrator(
@@ -678,4 +1094,118 @@ export async function streamTripOrchestrator(
     ...runtimeOpts,
     onEvent,
   });
+}
+
+function buildAgentUpdateSummary(response: AgentResponse<unknown>): string {
+  const conflictSuffix =
+    response.conflicts.length > 0
+      ? ` (${response.conflicts.length} note${response.conflicts.length === 1 ? "" : "s"})`
+      : "";
+  return `${response.agentId} step completed${conflictSuffix}.`;
+}
+
+function extractBusProvenance(
+  response: AgentResponse<unknown>
+): Array<AgentProvenance & { agentId: AgentId }> {
+  return response.provenance.map((entry) => ({
+    agentId: response.agentId,
+    source: "tripweaver",
+    timestamp: entry.timestamp,
+    ...(typeof entry.confidence === "number"
+      ? { confidence: entry.confidence }
+      : {}),
+  }));
+}
+
+export async function runPlanEventBusOrchestrator(
+  planId: string,
+  request: TripRequest,
+  runtimeOpts?: Omit<
+    OrchestratorRuntimeOpts,
+    "planId" | "onAgentResponse" | "onNegotiationRound" | "onConflictResolved"
+  >
+): Promise<PlanCompletePayload> {
+  try {
+    const {
+      planResult,
+      rawResponses,
+      destinationContext,
+      negotiation,
+    } = await executeUnifiedOrchestration(request, {
+      ...runtimeOpts,
+      planId,
+      onAgentResponse: (response) => {
+        const sanitized = sanitizeAgentResponseForClient(response);
+        const firstProv = sanitized.provenance[0];
+        publishPlanEvent(planId, "agent_update", {
+          agentId: sanitized.agentId,
+          status: sanitized.status,
+          summary: buildAgentUpdateSummary(sanitized),
+          confidence: firstProv?.confidence,
+          conflictCount: sanitized.conflicts.length,
+          conflicts: sanitized.conflicts,
+        });
+      },
+      onNegotiationRound: (roundPayload) => {
+        publishPlanEvent(planId, "negotiation_round", roundPayload);
+      },
+      onConflictResolved: (resolvedPayload) => {
+        publishPlanEvent(planId, "conflict_resolved", resolvedPayload);
+      },
+    });
+
+    const agentsMap: Record<string, unknown> = {};
+    const provenance: PlanCompletePayload["provenance"] = [];
+    for (const rawResp of rawResponses) {
+      const resp = sanitizeAgentResponseForClient(rawResp);
+      provenance.push(...extractBusProvenance(resp));
+      agentsMap[resp.agentId] = {
+        status: resp.status,
+        constraintsApplied: resp.constraintsApplied,
+        payload:
+          resp.agentId === "itinerary"
+            ? (() => {
+                const it = { ...(negotiation.currentItinerary as Record<string, unknown>) };
+                delete it.source;
+                return it;
+              })()
+            : resp.payload,
+        conflicts:
+          resp.agentId === "itinerary"
+            ? negotiation.openConflicts.map(sanitizeConflictForClient)
+            : resp.conflicts,
+      };
+    }
+
+    const unresolvedConflicts = collectPlanConflicts(
+      rawResponses.map(sanitizeAgentResponseForClient)
+    );
+    const completePayload: PlanCompletePayload = {
+      planId,
+      destination: destinationContext.destination.name,
+      slug: destinationContext.destination.slug,
+      itinerary: (() => {
+        const it = { ...(negotiation.currentItinerary as Record<string, unknown>) };
+        delete it.source;
+        return it;
+      })(),
+      agents: agentsMap,
+      provenance,
+      resolvedConflicts: negotiation.resolvedConflicts,
+      unresolvedConflicts,
+      negotiationRounds: negotiation.roundsExecuted,
+      reconciledBudget: planResult.reconciledBudget,
+      summary: `Trip plan ${planId} is ready for ${destinationContext.destination.name}.`,
+    };
+
+    publishPlanEvent(planId, "plan_complete", completePayload);
+    return completePayload;
+  } catch {
+    publishPlanEvent(planId, "plan_error", {
+      planId,
+      message: "Plan orchestration failed.",
+      code: "ORCHESTRATION_FAILED",
+    });
+    throw new Error("Plan orchestration failed.");
+  }
 }

@@ -2,10 +2,13 @@
 
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
+import { TripMap, type TripMapStop } from "@/components/TripMap";
 import type {
   AgentId,
   AgentResponse,
+  AgentStatus,
   BudgetPayload,
+  Conflict,
   PlanGenerateResult,
   StayOption,
   StaysPayload,
@@ -13,37 +16,44 @@ import type {
 } from "@/lib/types";
 
 const PLAN_STORAGE_PREFIX = "tripweaver:plan:";
+const AGENT_ORDER: AgentId[] = [
+  "destination",
+  "stays",
+  "culinary",
+  "mobility",
+  "itinerary",
+  "budget",
+];
 
-const AGENT_LABELS: Record<AgentId, { title: string; role: string }> = {
-  destination: {
-    title: "Destination Agent",
-    role: "Attractions & regional suitability",
-  },
-  stays: {
-    title: "Stays Agent",
-    role: "Rooms, amenities & dietary fit",
-  },
-  culinary: {
-    title: "Culinary Agent",
-    role: "Dietary-aligned dining venues",
-  },
-  mobility: {
-    title: "Mobility Agent",
-    role: "Intercity & local transfers",
-  },
-  itinerary: {
-    title: "Itinerary Agent",
-    role: "Day-wise schedule sequencing",
-  },
-  budget: {
-    title: "Budget Agent",
-    role: "Cost reconciliation & cap check",
-  },
+const TOPIC_LABELS: Record<string, string> = {
+  destination: "Destination",
+  stays: "Accommodation",
+  culinary: "Dining",
+  mobility: "Transport",
+  itinerary: "Itinerary",
+  budget: "Budget",
 };
 
-interface StoredContext {
-  hadPromptText?: boolean;
-  hadMinimalTravel?: boolean;
+const AMENITY_LABELS: Record<string, string> = {
+  ac: "AC",
+  wifi: "Wi-Fi",
+  tv: "TV",
+};
+
+function formatAmenityLabel(amenity: string): string {
+  const key = amenity.trim().toLowerCase();
+  if (AMENITY_LABELS[key]) return AMENITY_LABELS[key];
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function formatReadableDate(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 }
 
 type LoadState =
@@ -51,7 +61,6 @@ type LoadState =
   | {
       status: "ready";
       result: PlanGenerateResult;
-      context?: StoredContext;
     }
   | { status: "missing"; reason: string }
   | { status: "corrupt"; reason: string }
@@ -155,6 +164,17 @@ interface DestinationPayloadShape {
   destination: string;
   highlights: string[];
   suitabilityNote: string;
+  weatherAdvisory?: string;
+  coordinates?: { lat: number; lng: number };
+  clusters?: Array<{
+    id: string;
+    name: string;
+    center?: { lat: number; lng: number };
+    attractions?: Array<{
+      name: string;
+      coordinates?: { lat: number; lng: number };
+    }>;
+  }>;
 }
 
 function isDestinationPayload(value: unknown): value is DestinationPayloadShape {
@@ -186,6 +206,12 @@ interface MobilityPayloadShape {
   recommendedMode: string;
   dailyCost: number;
   estimatedCost: number;
+  destinationCoordinates?: { lat: number; lng: number };
+  distanceFromOriginKm?: number | null;
+  transitWindows?: Array<{
+    legType: string;
+    durationMinutes: number;
+  }>;
 }
 
 function isMobilityPayload(value: unknown): value is MobilityPayloadShape {
@@ -200,6 +226,14 @@ interface ItineraryDayShape {
   day: number;
   title: string;
   activities: string[];
+  weatherNote?: string;
+  blocks?: Array<{
+    startTime: string;
+    endTime: string;
+    type: string;
+    title: string;
+    location?: string;
+  }>;
 }
 
 interface ItineraryPayloadShape {
@@ -207,6 +241,7 @@ interface ItineraryPayloadShape {
   days: ItineraryDayShape[];
   activityDaily: number;
   estimatedCost: number;
+  weatherAdvisory?: string;
 }
 
 function isItineraryPayload(value: unknown): value is ItineraryPayloadShape {
@@ -230,52 +265,145 @@ function formatVariance(variance: number, currency = "INR"): string {
   return `${prefix}${formatInr(Math.abs(variance), currency)}`;
 }
 
-function classifyProvenance(
-  agentId: AgentId,
-  response?: AgentResponse<unknown>,
-): { label: string; tone: "mock" | "catalog" | "calculated" | "other" } {
-  const firstEntry = response?.provenance?.[0] as
-    | { source?: string; mode?: string }
-    | undefined;
-  const mode = firstEntry?.mode ?? "";
-  const source = firstEntry?.source ?? "";
+function adaptBusCompleteToPlanResult(
+  complete: Record<string, unknown>,
+  fallbackPlanId: string
+): PlanGenerateResult | null {
+  const planId =
+    typeof complete.planId === "string" && complete.planId.trim()
+      ? complete.planId
+      : fallbackPlanId;
+  const agents = isRecord(complete.agents) ? complete.agents : null;
+  if (!agents) return null;
 
-  if (mode === "dynamic-mock" || source.includes("mock")) {
-    return { label: "Mock / simulated data", tone: "mock" };
-  }
-  if (agentId === "stays") {
-    return { label: "Static catalog data", tone: "catalog" };
-  }
-  if (agentId === "budget") {
-    return { label: "Calculated results", tone: "calculated" };
-  }
-  return { label: "Simulated backend output", tone: "other" };
-}
+  const provenanceList = Array.isArray(complete.provenance)
+    ? complete.provenance
+    : [];
 
-function provenanceBadgeClass(
-  tone: "mock" | "catalog" | "calculated" | "other",
-): string {
-  if (tone === "catalog") {
-    return "border-border-strong bg-linen text-ink-secondary";
-  }
-  if (tone === "calculated") {
-    return "border-accent/35 bg-accent-soft text-accent-ink";
-  }
-  return "border-border-warm bg-ivory text-ink-muted";
-}
+  const responses: AgentResponse<unknown>[] = AGENT_ORDER.flatMap((agentId) => {
+    const entry = agents[agentId];
+    if (!isRecord(entry)) return [];
 
-function statusBadgeClass(status: string): string {
-  switch (status) {
-    case "success":
-      return "border-emerald-700/25 bg-emerald-50 text-emerald-900";
-    case "conflict":
-    case "degraded":
-      return "border-amber-700/30 bg-amber-50 text-amber-900";
-    case "error":
-      return "border-danger/35 bg-danger-soft text-danger";
-    default:
-      return "border-border-warm bg-ivory text-ink-muted";
-  }
+    let payload = entry.payload;
+    if (agentId === "culinary" && isRecord(payload)) {
+      const rawVenues = Array.isArray(payload.venues) ? payload.venues : [];
+      const venues = rawVenues.map((v) =>
+        typeof v === "string"
+          ? v
+          : isRecord(v) && typeof v.name === "string"
+            ? `${v.name}${typeof v.kitchenType === "string" ? ` (${v.kitchenType})` : ""}`
+            : String(v)
+      );
+      payload = {
+        ...payload,
+        dietary: Array.isArray(payload.dietary)
+          ? payload.dietary
+          : Array.isArray(payload.requestedDietary)
+            ? payload.requestedDietary
+            : ["veg"],
+        venues,
+      };
+    }
+
+    return [
+      {
+        agentId,
+        status: (typeof entry.status === "string"
+          ? entry.status
+          : "success") as AgentStatus,
+        constraintsApplied: Array.isArray(entry.constraintsApplied)
+          ? (entry.constraintsApplied as string[])
+          : [],
+        payload,
+        conflicts: Array.isArray(entry.conflicts)
+          ? (entry.conflicts as Conflict[])
+          : [],
+        provenance: provenanceList
+          .filter((p) => isRecord(p) && p.agentId === agentId)
+          .map((p) => {
+            const rec = p as Record<string, unknown>;
+            return {
+              source: String(rec.source ?? "tripweaver"),
+              timestamp: String(rec.timestamp ?? new Date().toISOString()),
+              ...(isFiniteNumber(rec.confidence)
+                ? { confidence: rec.confidence }
+                : {}),
+              ...(isFiniteNumber(rec.durationMs)
+                ? { durationMs: rec.durationMs }
+                : {}),
+              ...(typeof rec.mode === "string" ? { mode: rec.mode } : {}),
+            };
+          }),
+      },
+    ];
+  });
+
+  const itineraryDays = isRecord(complete.itinerary) && Array.isArray(complete.itinerary.days)
+    ? complete.itinerary.days.length
+    : 3;
+  const staysPayload = isRecord(agents.stays) && isRecord(agents.stays.payload)
+    ? agents.stays.payload
+    : null;
+  const mobilityPayload =
+    isRecord(agents.mobility) && isRecord(agents.mobility.payload)
+      ? agents.mobility.payload
+      : null;
+  const culinaryPayload =
+    isRecord(agents.culinary) && isRecord(agents.culinary.payload)
+      ? agents.culinary.payload
+      : null;
+
+  const reconciledBudget: BudgetPayload = isBudgetPayload(complete.reconciledBudget)
+    ? complete.reconciledBudget
+    : {
+        currency: "INR",
+        total: 0,
+        perPerson: 0,
+        breakdown: { stays: 0, mobility: 0, culinary: 0, itinerary: 0 },
+        overCap: false,
+        variance: 0,
+      };
+
+  const result: PlanGenerateResult = {
+    planId,
+    generatedAt: new Date().toISOString(),
+    requestEcho: {
+      origin:
+        typeof mobilityPayload?.origin === "string"
+          ? mobilityPayload.origin
+          : "Origin",
+      destination:
+        typeof complete.destination === "string"
+          ? complete.destination
+          : "Destination",
+      days: itineraryDays,
+      nights: Math.max(0, itineraryDays - 1),
+      guests:
+        staysPayload && isFiniteNumber(staysPayload.roomsNeeded)
+          ? staysPayload.roomsNeeded > 1
+            ? 5
+            : 2
+          : 2,
+      dietary: Array.isArray(culinaryPayload?.requestedDietary)
+        ? (culinaryPayload.requestedDietary as string[])
+        : ["veg"],
+      amenities: [],
+      pace:
+        isRecord(complete.itinerary) &&
+        (complete.itinerary.pace === "relaxed" ||
+          complete.itinerary.pace === "balanced" ||
+          complete.itinerary.pace === "packed")
+          ? complete.itinerary.pace
+          : "balanced",
+    },
+    responses,
+    conflicts: Array.isArray(complete.unresolvedConflicts)
+      ? (complete.unresolvedConflicts as Conflict[])
+      : [],
+    reconciledBudget,
+  };
+
+  return stripUnexpectedCredentials(result);
 }
 
 export default function PlanDetailPage({
@@ -286,6 +414,9 @@ export default function PlanDetailPage({
   const { id: rawId } = use(params);
   const decodedId = safeDecodeId(rawId);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileError, setReconcileError] = useState<string | null>(null);
+  const [selectedMapDay, setSelectedMapDay] = useState<number | null>(null);
 
   useEffect(() => {
     if (!decodedId) {
@@ -298,79 +429,218 @@ export default function PlanDetailPage({
 
     let rawStored: string | null = null;
     try {
-      if (typeof window === "undefined" || !window.sessionStorage) {
-        setLoadState({
-          status: "unavailable",
-          reason:
-            "Browser sessionStorage is unavailable in this environment, so previously generated plans cannot be loaded.",
-        });
-        return;
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        rawStored = window.sessionStorage.getItem(
+          `${PLAN_STORAGE_PREFIX}${decodedId}`,
+        );
       }
-      rawStored = window.sessionStorage.getItem(
-        `${PLAN_STORAGE_PREFIX}${decodedId}`,
-      );
     } catch {
-      setLoadState({
-        status: "unavailable",
-        reason:
-          "Access to browser sessionStorage was blocked. Enable session storage and generate a new trip plan.",
-      });
-      return;
+      rawStored = null;
     }
 
-    if (!rawStored) {
-      setLoadState({
-        status: "missing",
-        reason:
-          "No plan with this ID was found in this browser tab's sessionStorage. Plans are not yet saved on the server and cannot be opened across tabs or devices.",
-      });
-      return;
-    }
+    if (rawStored) {
+      try {
+        const parsed: unknown = JSON.parse(rawStored);
+        if (isRecord(parsed) && "result" in parsed) {
+          const candidateResult = parsed.result;
+          if (
+            isPlanGenerateResult(candidateResult) &&
+            candidateResult.planId === decodedId
+          ) {
+            setLoadState({
+              status: "ready",
+              result: stripUnexpectedCredentials(candidateResult),
+            });
+            return;
+          }
+        }
 
-    try {
-      const parsed: unknown = JSON.parse(rawStored);
-      if (isRecord(parsed) && "result" in parsed) {
-        const candidateResult = parsed.result;
-        if (
-          isPlanGenerateResult(candidateResult) &&
-          candidateResult.planId === decodedId
-        ) {
-          const context = isRecord(parsed.context)
-            ? {
-                hadPromptText: Boolean(parsed.context.hadPromptText),
-                hadMinimalTravel: Boolean(parsed.context.hadMinimalTravel),
-              }
-            : undefined;
+        if (isPlanGenerateResult(parsed) && parsed.planId === decodedId) {
           setLoadState({
             status: "ready",
-            result: stripUnexpectedCredentials(candidateResult),
-            context,
+            result: stripUnexpectedCredentials(parsed),
           });
           return;
         }
-      }
 
-      if (isPlanGenerateResult(parsed) && parsed.planId === decodedId) {
         setLoadState({
-          status: "ready",
-          result: stripUnexpectedCredentials(parsed),
+          status: "corrupt",
+          reason: "The saved data for this travel plan is invalid or incomplete.",
+        });
+        return;
+      } catch {
+        setLoadState({
+          status: "corrupt",
+          reason: "The saved data for this travel plan could not be read.",
         });
         return;
       }
-
-      setLoadState({
-        status: "corrupt",
-        reason:
-          "The stored entry for this plan ID does not match the expected PlanGenerateResult schema.",
-      });
-    } catch {
-      setLoadState({
-        status: "corrupt",
-        reason:
-          "The stored sessionStorage entry contains invalid JSON and could not be parsed.",
-      });
     }
+
+    // Fallback: replay/stream from GET /api/plans/[id]/stream (supports Last-Event-ID).
+    const controller = new AbortController();
+    let lastSeq: string | null = null;
+
+    async function hydrateFromPlanStream(planId: string) {
+      try {
+        const res = await fetch(
+          `/api/plans/${encodeURIComponent(planId)}/stream${
+            lastSeq ? `?lastEventId=${encodeURIComponent(lastSeq)}` : ""
+          }`,
+          {
+            headers: {
+              Accept: "text/event-stream",
+              ...(lastSeq ? { "Last-Event-ID": lastSeq } : {}),
+            },
+            signal: controller.signal,
+            cache: "no-store",
+          }
+        );
+
+        if (!res.ok || !res.body) {
+          setLoadState({
+            status: "missing",
+            reason:
+              "We could not find this travel plan in your browser session or active server stream.",
+          });
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let hydrated: PlanGenerateResult | null = null;
+
+        const processBlock = (block: string) => {
+          const lines = block.split("\n");
+          let frameId: string | null = null;
+          const dataLines: string[] = [];
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (!line || line.startsWith(":")) continue;
+            if (line.startsWith("id:")) frameId = line.slice(3).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          if (frameId) lastSeq = frameId;
+          if (dataLines.length === 0) return;
+
+          try {
+            const env = JSON.parse(dataLines.join("\n")) as {
+              type?: string;
+              data?: unknown;
+            };
+            if (env.type === "plan_complete" && isRecord(env.data)) {
+              hydrated = adaptBusCompleteToPlanResult(env.data, planId);
+            }
+          } catch {
+            // Ignore malformed frame.
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+          let idx = buffer.indexOf("\n\n");
+          while (idx !== -1) {
+            const block = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            if (block.trim()) processBlock(block);
+            idx = buffer.indexOf("\n\n");
+          }
+        }
+        if (buffer.trim()) processBlock(buffer);
+
+        if (hydrated) {
+          try {
+            window.sessionStorage?.setItem(
+              `${PLAN_STORAGE_PREFIX}${planId}`,
+              JSON.stringify({ result: hydrated })
+            );
+          } catch {
+            // Ignore storage write errors.
+          }
+          setLoadState({ status: "ready", result: hydrated });
+          return;
+        }
+
+        setLoadState({
+          status: "missing",
+          reason:
+            "We could not find this travel plan in your current browser session.",
+        });
+      } catch {
+        if (!controller.signal.aborted) {
+          setLoadState({
+            status: "missing",
+            reason:
+              "We could not find this travel plan in your current browser session.",
+          });
+        }
+      }
+    }
+
+    void hydrateFromPlanStream(decodedId);
+    return () => controller.abort();
   }, [decodedId]);
+
+  async function handleApplyCounterProposal() {
+    if (loadState.status !== "ready" || reconciling) return;
+    setReconciling(true);
+    setReconcileError(null);
+
+    try {
+      const currentReq = loadState.result.requestEcho;
+      const res = await fetch("/api/plans/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          origin: currentReq.origin,
+          destination: currentReq.destination,
+          days: currentReq.days,
+          nights: currentReq.nights,
+          guests: currentReq.guests,
+          dietary: currentReq.dietary,
+          amenities: currentReq.amenities,
+          ...(typeof currentReq.budgetCap === "number"
+            ? { budgetCap: currentReq.budgetCap }
+            : {}),
+          ...(currentReq.pace ? { pace: currentReq.pace } : {}),
+          applyCounterProposal: true,
+        }),
+        cache: "no-store",
+      });
+
+      if (!res.ok) {
+        throw new Error(`Reconciliation failed (HTTP ${res.status}).`);
+      }
+
+      const nextResult = stripUnexpectedCredentials(
+        (await res.json()) as PlanGenerateResult
+      );
+      const updatedForView: PlanGenerateResult = {
+        ...nextResult,
+        planId: loadState.result.planId,
+      };
+      try {
+        window.sessionStorage?.setItem(
+          `${PLAN_STORAGE_PREFIX}${updatedForView.planId}`,
+          JSON.stringify({ result: updatedForView })
+        );
+      } catch {
+        // Ignore storage write errors.
+      }
+      setLoadState({ status: "ready", result: updatedForView });
+    } catch (err) {
+      setReconcileError(
+        err instanceof Error
+          ? err.message
+          : "Failed to apply budget counter-proposal."
+      );
+    } finally {
+      setReconciling(false);
+    }
+  }
 
   if (loadState.status === "loading") {
     return (
@@ -383,7 +653,7 @@ export default function PlanDetailPage({
             Loading your travel plan…
           </p>
           <p className="mt-2 text-sm text-ink-secondary">
-            Reading plan data from this browser tab&apos;s sessionStorage.
+            Preparing your itinerary and travel details.
           </p>
         </div>
       </main>
@@ -393,9 +663,9 @@ export default function PlanDetailPage({
   if (loadState.status !== "ready") {
     const title =
       loadState.status === "corrupt"
-        ? "Stored plan data is invalid"
+        ? "Saved plan data is invalid"
         : loadState.status === "unavailable"
-          ? "Session storage is unavailable"
+          ? "Browser storage is unavailable"
           : "Travel plan not found in this session";
 
     return (
@@ -424,9 +694,6 @@ export default function PlanDetailPage({
           <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-ink-secondary">
             {loadState.reason}
           </p>
-          <p className="mt-3 text-xs text-ink-muted">
-            Requested Plan ID: <code>{decodedId ?? rawId}</code>
-          </p>
 
           <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
             <Link
@@ -442,18 +709,12 @@ export default function PlanDetailPage({
               Explore Destinations
             </Link>
           </div>
-
-          <p className="mt-6 rounded-xl border border-border-warm bg-linen/55 px-4 py-3 text-xs leading-relaxed text-ink-muted">
-            Note: TripWeaver currently uses browser <code>sessionStorage</code>{" "}
-            only. Permanent server-side persistence and cross-device shareable
-            links are not yet implemented.
-          </p>
         </div>
       </main>
     );
   }
 
-  const { result, context } = loadState;
+  const { result } = loadState;
   const req = result.requestEcho;
 
   const destinationResponse = result.responses.find(
@@ -499,9 +760,9 @@ export default function PlanDetailPage({
   const breakdownItems = budgetPayload
     ? [
         { label: "Stays", amount: budgetPayload.breakdown.stays },
-        { label: "Culinary", amount: budgetPayload.breakdown.culinary },
-        { label: "Mobility", amount: budgetPayload.breakdown.mobility },
-        { label: "Itinerary", amount: budgetPayload.breakdown.itinerary },
+        { label: "Dining", amount: budgetPayload.breakdown.culinary },
+        { label: "Transport", amount: budgetPayload.breakdown.mobility },
+        { label: "Activities", amount: budgetPayload.breakdown.itinerary },
         ...(typeof budgetPayload.breakdown.buffer === "number"
           ? [{ label: "Buffer", amount: budgetPayload.breakdown.buffer }]
           : []),
@@ -520,10 +781,6 @@ export default function PlanDetailPage({
             <span aria-hidden="true">←</span>
             Plan Another Trip
           </Link>
-
-          <span className="inline-flex items-center rounded-full border border-border-strong bg-linen px-3 py-1 text-xs font-medium text-ink-secondary">
-            Saved in sessionStorage (this tab only)
-          </span>
         </div>
 
         {/* Overview Header */}
@@ -531,7 +788,7 @@ export default function PlanDetailPage({
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent-ink">
-                Coordinated Travel Plan
+                Your Travel Plan
               </p>
               <h1 className="mt-2 font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
                 {req.origin
@@ -539,8 +796,7 @@ export default function PlanDetailPage({
                   : req.destination}
               </h1>
               <p className="mt-2 text-xs text-ink-muted">
-                Plan ID: <code>{result.planId}</code> · Generated:{" "}
-                {result.generatedAt}
+                Prepared {formatReadableDate(result.generatedAt)}
               </p>
             </div>
 
@@ -558,7 +814,7 @@ export default function PlanDetailPage({
                   key={amenity}
                   className="rounded-full border border-border-warm bg-linen px-3 py-1 text-xs font-medium text-ink-secondary"
                 >
-                  {amenity}
+                  {formatAmenityLabel(amenity)}
                 </span>
               ))}
             </div>
@@ -597,7 +853,7 @@ export default function PlanDetailPage({
 
             <div className="rounded-xl border border-border-warm bg-ivory p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
-                Reconciled Budget
+                Estimated Budget
               </p>
               <p className="mt-1 text-xl font-semibold text-ink">
                 {budgetPayload
@@ -609,14 +865,14 @@ export default function PlanDetailPage({
                   ? `${formatInr(
                       budgetPayload.perPerson,
                       budgetPayload.currency,
-                    )} / guest · Calculated`
+                    )} / guest`
                   : "Unavailable"}
               </p>
             </div>
 
             <div className="rounded-xl border border-border-warm bg-ivory p-4">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
-                Budget Cap Check
+                Budget Status
               </p>
               {hasBudgetCap && budgetPayload ? (
                 <>
@@ -625,10 +881,10 @@ export default function PlanDetailPage({
                       budgetPayload.overCap ? "text-danger" : "text-emerald-900"
                     }`}
                   >
-                    {budgetPayload.overCap ? "Over Cap" : "Within Cap"}
+                    {budgetPayload.overCap ? "Over Budget" : "Within Budget"}
                   </p>
                   <p className="mt-0.5 text-xs text-ink-secondary">
-                    Cap:{" "}
+                    Budget cap:{" "}
                     {formatInr(
                       req.budgetCap as number,
                       budgetPayload.currency,
@@ -639,56 +895,23 @@ export default function PlanDetailPage({
               ) : (
                 <>
                   <p className="mt-1 text-xl font-semibold text-ink">
-                    No Cap Set
+                    Flexible Budget
                   </p>
                   <p className="mt-0.5 text-xs text-ink-secondary">
-                    Submit with an INR cap to check variance
+                    Add a budget cap to track spending
                   </p>
                 </>
               )}
             </div>
-          </div>
-
-          {/* Honest Disclosures */}
-          <div className="mt-5 space-y-2 text-xs leading-relaxed text-ink-secondary">
-            <p className="rounded-xl border border-border-warm bg-linen/55 px-4 py-2.5">
-              <span className="font-semibold text-ink">Persistence note:</span>{" "}
-              This plan is stored only in this browser tab&apos;s{" "}
-              <code>sessionStorage</code>. Refreshing recovers it in the same
-              tab, but it is not permanent server-side storage or cross-device
-              sharing.
-            </p>
-            <p className="rounded-xl border border-border-warm bg-ivory px-4 py-2.5">
-              <span className="font-semibold text-ink">Data provenance:</span>{" "}
-              Outputs come from mock/simulated generators, a static stay
-              catalog, and deterministic budget calculations — not live external
-              travel APIs, real-time availability, weather, or ratings.
-            </p>
-            {(context?.hadPromptText || context?.hadMinimalTravel) && (
-              <p className="rounded-xl border border-border-strong bg-surface px-4 py-2.5">
-                <span className="font-semibold text-ink">
-                  Input scope note:
-                </span>{" "}
-                {context.hadPromptText &&
-                  "Natural-language prompt text was not parsed by the backend. "}
-                {context.hadMinimalTravel &&
-                  "Minimal Travel is not yet supported or enforced by the backend."}
-              </p>
-            )}
           </div>
         </header>
 
         {/* Budget Breakdown & Counter-Proposal */}
         {budgetPayload && (
           <section className="tw-surface-card mt-6 rounded-2xl p-5 sm:p-7">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-serif text-2xl font-semibold text-ink">
-                Budget Overview &amp; Breakdown
-              </h2>
-              <span className="rounded-md border border-accent/35 bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent-ink">
-                Calculated results
-              </span>
-            </div>
+            <h2 className="font-serif text-2xl font-semibold text-ink">
+              Budget Overview &amp; Breakdown
+            </h2>
 
             <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {breakdownItems.map((item) => {
@@ -727,7 +950,7 @@ export default function PlanDetailPage({
               <div className="mt-5 rounded-xl border border-accent/40 bg-accent-soft/65 p-4 sm:p-5">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <h3 className="text-sm font-semibold text-accent-ink">
-                    Budget Counter-Proposal Returned by Backend
+                    Suggested Budget Adjustments
                   </h3>
                   <p className="text-xs font-semibold text-ink">
                     Adjusted Total:{" "}
@@ -755,16 +978,35 @@ export default function PlanDetailPage({
                     )}
                   </ul>
                 )}
+                {budgetPayload.overCap && (
+                  <div className="mt-3.5 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={reconciling}
+                      onClick={() => void handleApplyCounterProposal()}
+                      className="cursor-pointer rounded-xl bg-espresso px-4 py-2 text-xs font-semibold text-ivory transition-colors hover:bg-espresso-hover disabled:opacity-60"
+                    >
+                      {reconciling
+                        ? "Reconciling…"
+                        : "Apply Counter-Proposal & Reconcile"}
+                    </button>
+                    {reconcileError && (
+                      <span className="text-xs font-medium text-danger">
+                        {reconcileError}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
         )}
 
-        {/* Conflicts */}
+        {/* Planning Notes */}
         {result.conflicts.length > 0 && (
           <section className="mt-6 rounded-2xl border border-amber-700/30 bg-amber-50/75 p-5 sm:p-6">
             <h2 className="font-serif text-2xl font-semibold text-amber-950">
-              Agent Conflicts ({result.conflicts.length})
+              Planning Notes ({result.conflicts.length})
             </h2>
             <ul className="mt-4 space-y-2.5 text-sm">
               {result.conflicts.map((conflict) => (
@@ -772,21 +1014,16 @@ export default function PlanDetailPage({
                   key={conflict.id}
                   className="rounded-xl border border-amber-700/20 bg-surface p-4"
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-950">
-                      {conflict.severity}
-                    </span>
-                    <span className="text-xs font-semibold text-ink">
-                      {conflict.agentId} · {conflict.code}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-ink-secondary">
+                  <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-950">
+                    {TOPIC_LABELS[conflict.agentId] ?? "Trip Note"}
+                  </span>
+                  <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
                     {conflict.message}
                   </p>
                   {conflict.resolution && (
                     <p className="mt-1.5 text-xs text-ink-muted">
                       <span className="font-semibold text-ink-secondary">
-                        Suggested resolution:
+                        Recommendation:
                       </span>{" "}
                       {conflict.resolution}
                     </p>
@@ -800,7 +1037,7 @@ export default function PlanDetailPage({
         {/* Day-Wise Itinerary */}
         {itineraryPayload && (
           <section className="tw-surface-card mt-6 rounded-2xl p-5 sm:p-7">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <h2 className="font-serif text-2xl font-semibold text-ink">
                   Day-Wise Itinerary
@@ -811,70 +1048,147 @@ export default function PlanDetailPage({
                   {formatInr(itineraryPayload.activityDaily)}/day) · Pace:{" "}
                   <span className="capitalize">{itineraryPayload.pace}</span>
                 </p>
+                {itineraryPayload.weatherAdvisory && (
+                  <p className="mt-1 text-xs text-ink-secondary">
+                    Weather outlook: {itineraryPayload.weatherAdvisory}
+                  </p>
+                )}
               </div>
-              <span className="rounded-md border border-border-warm bg-ivory px-2.5 py-0.5 text-[11px] font-medium text-ink-muted">
-                Mock / simulated data
-              </span>
+              <p className="text-[11px] font-medium text-ink-muted">
+                Select a day to focus the route map below
+              </p>
             </div>
 
             <div className="mt-5 space-y-3">
-              {itineraryPayload.days.map((day) => (
-                <article
-                  key={day.day}
-                  className="rounded-xl border border-border-warm bg-ivory/75 p-4"
-                >
-                  <h3 className="text-sm font-semibold text-ink">
-                    Day {day.day}: {day.title}
-                  </h3>
-                  <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-secondary">
-                    {day.activities.map((activity, idx) => (
-                      <li key={idx}>{activity}</li>
-                    ))}
-                  </ul>
-                </article>
-              ))}
+              {itineraryPayload.days.map((day) => {
+                const isSelected = selectedMapDay === day.day;
+                return (
+                  <article
+                    key={day.day}
+                    className={`rounded-xl border p-4 transition-colors ${
+                      isSelected
+                        ? "border-accent bg-accent-soft/35"
+                        : "border-border-warm bg-ivory/75"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-ink">
+                        Day {day.day}: {day.title}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedMapDay((prev) =>
+                            prev === day.day ? null : day.day
+                          )
+                        }
+                        className="cursor-pointer rounded-full border border-border-warm bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-linen"
+                      >
+                        {isSelected ? "Showing on Map" : "Focus Map"}
+                      </button>
+                    </div>
+                    {day.weatherNote && (
+                      <p className="mt-1 text-[11px] text-ink-muted">
+                        {day.weatherNote}
+                      </p>
+                    )}
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-relaxed text-ink-secondary">
+                      {day.activities.map((activity, idx) => (
+                        <li key={idx}>{activity}</li>
+                      ))}
+                    </ul>
+                  </article>
+                );
+              })}
             </div>
           </section>
         )}
 
+        {/* Interactive Route & Area Map synced to Selected Day */}
+        {(destinationPayload || mobilityPayload || itineraryPayload) && (() => {
+          const attractionCoordMap = new Map<
+            string,
+            { lat: number; lng: number }
+          >();
+          for (const cluster of destinationPayload?.clusters ?? []) {
+            if (cluster.center) {
+              attractionCoordMap.set(
+                cluster.name.toLowerCase(),
+                cluster.center
+              );
+            }
+            for (const attr of cluster.attractions ?? []) {
+              if (attr.coordinates) {
+                attractionCoordMap.set(
+                  attr.name.toLowerCase(),
+                  attr.coordinates
+                );
+              }
+            }
+          }
+
+          const dayStops: TripMapStop[] = [];
+          for (const day of itineraryPayload?.days ?? []) {
+            if (Array.isArray(day.blocks) && day.blocks.length > 0) {
+              for (const block of day.blocks) {
+                const label = block.location || block.title;
+                const lowerLabel = label.toLowerCase();
+                let coords: { lat: number; lng: number } | undefined;
+                for (const [k, v] of attractionCoordMap.entries()) {
+                  if (lowerLabel.includes(k) || k.includes(lowerLabel)) {
+                    coords = v;
+                    break;
+                  }
+                }
+                dayStops.push({
+                  name: block.title,
+                  day: day.day,
+                  timeWindow: `${block.startTime}–${block.endTime}`,
+                  ...(coords ? { coordinates: coords } : {}),
+                });
+              }
+            } else {
+              for (const act of day.activities) {
+                dayStops.push({ name: act, day: day.day });
+              }
+            }
+          }
+
+          const outboundWindow = mobilityPayload?.transitWindows?.find(
+            (w) => w.legType === "outbound"
+          );
+
+          return (
+            <div className="mt-6">
+              <TripMap
+                origin={mobilityPayload?.origin || req.origin || "Solapur"}
+                destination={req.destination}
+                destinationCoordinates={
+                  destinationPayload?.coordinates ??
+                  mobilityPayload?.destinationCoordinates
+                }
+                distanceKm={mobilityPayload?.distanceFromOriginKm}
+                durationMinutes={outboundWindow?.durationMinutes}
+                stops={dayStops}
+                selectedDay={selectedMapDay}
+                onSelectDay={setSelectedMapDay}
+                dayNumbers={itineraryPayload?.days.map((d) => d.day) ?? []}
+              />
+            </div>
+          );
+        })()}
+
         {/* Stays */}
         {staysPayload && (
           <section className="tw-surface-card mt-6 rounded-2xl p-5 sm:p-7">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="font-serif text-2xl font-semibold text-ink">
-                  Accommodation Recommendations
-                </h2>
-                <p className="mt-0.5 text-xs text-ink-secondary">
-                  {staysPayload.familySplitNote}
-                </p>
-              </div>
-              <span className="rounded-md border border-border-strong bg-linen px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary">
-                Static catalog data
-              </span>
+            <div>
+              <h2 className="font-serif text-2xl font-semibold text-ink">
+                Accommodation Recommendations
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-secondary">
+                {staysPayload.familySplitNote}
+              </p>
             </div>
-
-            {(staysPayload.matchedAmenities.length > 0 ||
-              staysPayload.unmatchedAmenities.length > 0) && (
-              <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                {staysPayload.matchedAmenities.map((amenity) => (
-                  <span
-                    key={`match-${amenity}`}
-                    className="rounded-full border border-emerald-700/25 bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-900"
-                  >
-                    Matched: {amenity}
-                  </span>
-                ))}
-                {staysPayload.unmatchedAmenities.map((amenity) => (
-                  <span
-                    key={`miss-${amenity}`}
-                    className="rounded-full border border-amber-700/30 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-900"
-                  >
-                    Unmatched: {amenity}
-                  </span>
-                ))}
-              </div>
-            )}
 
             <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
               {staysPayload.options.map((stay: StayOption, index) => (
@@ -912,7 +1226,7 @@ export default function PlanDetailPage({
                     <span className="font-semibold text-ink">
                       {formatInr(stay.totalStayCost)}
                     </span>{" "}
-                    · Max {stay.maxGuestsPerRoom}/room
+                    · Up to {stay.maxGuestsPerRoom} guests/room
                   </p>
 
                   {stay.notes && (
@@ -927,7 +1241,7 @@ export default function PlanDetailPage({
                         key={amenity}
                         className="rounded-md border border-border-warm bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-secondary"
                       >
-                        {amenity}
+                        {formatAmenityLabel(amenity)}
                       </span>
                     ))}
                   </div>
@@ -941,14 +1255,9 @@ export default function PlanDetailPage({
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
           {culinaryPayload && (
             <section className="tw-surface-card flex flex-col rounded-2xl p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-xl font-semibold text-ink">
-                  Dining
-                </h2>
-                <span className="rounded-md border border-border-warm bg-ivory px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                  Mock / simulated data
-                </span>
-              </div>
+              <h2 className="font-serif text-xl font-semibold text-ink">
+                Dining
+              </h2>
               <p className="mt-2 text-xs text-ink-secondary">
                 Dietary:{" "}
                 <span className="font-medium text-ink">
@@ -969,14 +1278,9 @@ export default function PlanDetailPage({
 
           {mobilityPayload && (
             <section className="tw-surface-card flex flex-col rounded-2xl p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-xl font-semibold text-ink">
-                  Transportation
-                </h2>
-                <span className="rounded-md border border-border-warm bg-ivory px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                  Mock / simulated data
-                </span>
-              </div>
+              <h2 className="font-serif text-xl font-semibold text-ink">
+                Transportation
+              </h2>
               <p className="mt-2 text-sm font-semibold text-ink">
                 {mobilityPayload.recommendedMode}
               </p>
@@ -993,14 +1297,9 @@ export default function PlanDetailPage({
 
           {destinationPayload && (
             <section className="tw-surface-card flex flex-col rounded-2xl p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-serif text-xl font-semibold text-ink">
-                  Attractions
-                </h2>
-                <span className="rounded-md border border-border-warm bg-ivory px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                  Mock / simulated data
-                </span>
-              </div>
+              <h2 className="font-serif text-xl font-semibold text-ink">
+                Attractions
+              </h2>
               <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
                 {destinationPayload.suitabilityNote}
               </p>
@@ -1012,111 +1311,6 @@ export default function PlanDetailPage({
             </section>
           )}
         </div>
-
-        {/* Agent Coordination Summary & Expandable JSON Handoffs */}
-        <section className="tw-surface-card mt-6 rounded-2xl p-5 sm:p-7">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <h2 className="font-serif text-2xl font-semibold text-ink">
-                Agent Coordination Results
-              </h2>
-              <p className="mt-1 text-xs text-ink-muted">
-                Separate Pass 1 / Pass 2 snapshots are not returned by the API;
-                showing each agent&apos;s final response record.
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {result.responses.map((resp) => {
-              const meta = AGENT_LABELS[resp.agentId];
-              const prov = classifyProvenance(resp.agentId, resp);
-              const firstProv = resp.provenance?.[0] as
-                | { durationMs?: number; version?: string }
-                | undefined;
-
-              return (
-                <article
-                  key={resp.agentId}
-                  className="rounded-xl border border-border-warm bg-ivory/75 p-4"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-ink">
-                        {meta?.title ?? resp.agentId}
-                      </h3>
-                      <p className="text-[11px] text-ink-muted">
-                        {meta?.role ?? "Specialized agent"}
-                      </p>
-                    </div>
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${statusBadgeClass(
-                        String(resp.status),
-                      )}`}
-                    >
-                      {String(resp.status)}
-                    </span>
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-[10px]">
-                    <span
-                      className={`rounded-md border px-2 py-0.5 font-medium ${provenanceBadgeClass(
-                        prov.tone,
-                      )}`}
-                    >
-                      {prov.label}
-                    </span>
-                    {typeof firstProv?.durationMs === "number" && (
-                      <span className="text-ink-muted">
-                        {firstProv.durationMs}ms
-                      </span>
-                    )}
-                    <span className="text-ink-muted">
-                      {resp.constraintsApplied.length} constraint
-                      {resp.constraintsApplied.length === 1 ? "" : "s"}
-                    </span>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-
-          <div className="mt-6 border-t border-border-warm pt-5">
-            <h3 className="text-sm font-semibold text-ink">
-              Expandable JSON Agent Handoffs
-            </h3>
-            <div className="mt-3 space-y-2">
-              {result.responses.map((resp) => {
-                const prov = classifyProvenance(resp.agentId, resp);
-                return (
-                  <details
-                    key={resp.agentId}
-                    className="rounded-xl border border-border-warm bg-ivory"
-                  >
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs font-semibold text-ink">
-                      <span>
-                        {AGENT_LABELS[resp.agentId]?.title ?? resp.agentId}{" "}
-                        <span className="font-normal text-ink-muted">
-                          ({String(resp.status)})
-                        </span>
-                      </span>
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${provenanceBadgeClass(
-                          prov.tone,
-                        )}`}
-                      >
-                        {prov.label}
-                      </span>
-                    </summary>
-                    <pre className="max-h-80 overflow-auto border-t border-border-warm bg-surface p-4 text-[11px] leading-relaxed text-ink-secondary">
-                      {JSON.stringify(resp, null, 2)}
-                    </pre>
-                  </details>
-                );
-              })}
-            </div>
-          </div>
-        </section>
 
         {/* Bottom CTA */}
         <div className="mt-8 flex justify-center">

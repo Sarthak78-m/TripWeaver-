@@ -1,6 +1,8 @@
 import type {
+  AgentExecutionContext,
   AgentProvenance,
   AgentResponse,
+  ByokProviderRef,
   Conflict,
   StayOption,
   StaysPayload,
@@ -9,11 +11,6 @@ import type {
 
 export const DEFAULT_MAX_OCCUPANCY_PER_ROOM = 4;
 const STAYS_AGENT_VERSION = "2.1.0";
-
-type ProvenanceWithMeta = AgentProvenance & {
-  durationMs: number;
-  version: string;
-};
 
 export interface StayCatalogRecord {
   id: string;
@@ -31,6 +28,23 @@ export interface StayCatalogRecord {
 export interface StaysAgentConfig {
   maxOccupancyPerRoom?: number;
   catalog?: StayCatalogRecord[];
+  signal?: AbortSignal;
+  /** Ephemeral request-scoped BYOK key; never logged, persisted, or serialized. */
+  byokKey?: string;
+  byokProvider?: ByokProviderRef;
+}
+
+export interface StaysAgentInput {
+  request: TripRequest;
+  config?: StaysAgentConfig;
+  context?: AgentExecutionContext;
+}
+
+export interface RoomSplitSummary {
+  roomsNeeded: number;
+  maxOccupancyPerRoom: number;
+  splitCounts: number[];
+  familySplitNote: string;
 }
 
 const DEFAULT_STAYS_CATALOG: StayCatalogRecord[] = [
@@ -184,6 +198,57 @@ function computeGuestSplit(guests: number, roomsNeeded: number): number[] {
   );
 }
 
+export function computeRoomSplit(
+  guests: number,
+  maxOccupancyPerRoom = DEFAULT_MAX_OCCUPANCY_PER_ROOM
+): RoomSplitSummary {
+  const safeGuests = Math.max(1, Math.floor(guests));
+  const safeMaxOccupancy = Math.max(1, Math.floor(maxOccupancyPerRoom));
+  const roomsNeeded = Math.ceil(safeGuests / safeMaxOccupancy);
+  const splitCounts = computeGuestSplit(safeGuests, roomsNeeded);
+  const familySplitNote =
+    safeGuests > safeMaxOccupancy
+      ? `${safeGuests} guests exceed single-room capacity (${safeMaxOccupancy}); ${roomsNeeded} rooms required (${splitCounts.join("+")} guest split).`
+      : `1 room accommodates ${safeGuests} guest(s) within ${safeMaxOccupancy}-guest limit.`;
+
+  return {
+    roomsNeeded,
+    maxOccupancyPerRoom: safeMaxOccupancy,
+    splitCounts,
+    familySplitNote,
+  };
+}
+
+export function getDefaultStaysCatalog(): StayCatalogRecord[] {
+  return DEFAULT_STAYS_CATALOG.map((stay) => ({
+    ...stay,
+    amenities: [...stay.amenities],
+    dietarySupport: [...stay.dietarySupport],
+  }));
+}
+
+export function selectPrimaryStay(
+  payload: StaysPayload | null | undefined
+): StayOption | undefined {
+  if (!payload || !Array.isArray(payload.options) || payload.options.length === 0) {
+    return undefined;
+  }
+  return payload.options.find((opt) => opt.available) ?? payload.options[0];
+}
+
+export async function runStaysAgentWithInput(
+  input: StaysAgentInput
+): Promise<AgentResponse<StaysPayload>> {
+  return runStaysAgent(input.request, {
+    ...input.config,
+    ...(input.context?.signal ? { signal: input.context.signal } : {}),
+    ...(input.context?.byokKey ? { byokKey: input.context.byokKey } : {}),
+    ...(input.context?.byokProvider
+      ? { byokProvider: input.context.byokProvider }
+      : {}),
+  });
+}
+
 export async function runStaysAgent(
   request: TripRequest,
   config?: StaysAgentConfig
@@ -192,11 +257,12 @@ export async function runStaysAgent(
   const timestamp = new Date().toISOString();
   const guests = Math.max(1, request.guests);
   const nights = Math.max(1, request.nights);
-  const maxOccupancyPerRoom = Math.max(
-    1,
-    config?.maxOccupancyPerRoom ?? DEFAULT_MAX_OCCUPANCY_PER_ROOM
-  );
-  const roomsNeeded = Math.ceil(guests / maxOccupancyPerRoom);
+  const {
+    roomsNeeded,
+    maxOccupancyPerRoom,
+    splitCounts,
+    familySplitNote,
+  } = computeRoomSplit(guests, config?.maxOccupancyPerRoom);
 
   const requestedAmenities = normalizeList(request.amenities);
   const requestedDietary = normalizeList(request.dietary);
@@ -276,12 +342,6 @@ export async function runStaysAgent(
 
   const conflicts: Conflict[] = [];
 
-  const splitCounts = computeGuestSplit(guests, roomsNeeded);
-  const familySplitNote =
-    guests > maxOccupancyPerRoom
-      ? `${guests} guests exceed single-room capacity (${maxOccupancyPerRoom}); ${roomsNeeded} rooms required (${splitCounts.join("+")} guest split).`
-      : `1 room accommodates ${guests} guest(s) within ${maxOccupancyPerRoom}-guest limit.`;
-
   if (guests > maxOccupancyPerRoom) {
     conflicts.push({
       id: "stays-room-split-required",
@@ -330,9 +390,10 @@ export async function runStaysAgent(
   ];
 
   const durationMs = Math.max(0, Math.round(performance.now() - startMs));
-  const provenance: ProvenanceWithMeta[] = [
+  const provenance: AgentProvenance[] = [
     {
       source: "tripweaver:stays-matcher-v2",
+      mode: "agent",
       version: STAYS_AGENT_VERSION,
       durationMs,
       timestamp,

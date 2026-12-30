@@ -10,6 +10,7 @@ import type {
   TripRequest,
 } from "../../../../lib/types";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = {
@@ -23,6 +24,7 @@ interface ValidationResult {
   fieldErrors: Record<string, string>;
   tripRequest?: TripRequest;
   byokKey?: string;
+  applyCounterProposal?: boolean;
 }
 
 function sanitizeByokProvider(raw: unknown): ByokProviderRef | undefined {
@@ -142,9 +144,14 @@ function validateAndExtract(
   const byokKeyCandidate =
     headerByokKey?.trim() ||
     (typeof raw.byokKey === "string" ? raw.byokKey.trim() : "") ||
+    (typeof raw.apiKey === "string" ? raw.apiKey.trim() : "") ||
     undefined;
 
   const byokProvider = sanitizeByokProvider(raw.byokProvider);
+  const applyCounterProposal =
+    typeof raw.applyCounterProposal === "boolean"
+      ? raw.applyCounterProposal
+      : undefined;
 
   const tripRequest: TripRequest = {
     origin,
@@ -167,6 +174,7 @@ function validateAndExtract(
     fieldErrors: {},
     tripRequest,
     byokKey: byokKeyCandidate,
+    ...(applyCounterProposal !== undefined ? { applyCounterProposal } : {}),
   };
 }
 
@@ -194,7 +202,9 @@ export async function POST(request: NextRequest) {
 
     // Keep BYOK key strictly in-memory for this request lifecycle only.
     const headerByokKey =
-      request.headers.get("x-byok-key") ?? request.headers.get("x-api-key");
+      request.headers.get("x-byok-key")?.trim() ||
+      request.headers.get("x-api-key")?.trim() ||
+      null;
     const validation = validateAndExtract(rawBody, headerByokKey);
 
     if (!validation.valid || !validation.tripRequest) {
@@ -207,7 +217,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { tripRequest, byokKey } = validation;
+    const { tripRequest, byokKey, applyCounterProposal } = validation;
+    const runtimeOpts = {
+      ...(byokKey ? { byokKey } : {}),
+      ...(applyCounterProposal !== undefined ? { applyCounterProposal } : {}),
+      ...(request.signal ? { signal: request.signal } : {}),
+    };
 
     if (wantsEventStream(request)) {
       const encoder = new TextEncoder();
@@ -222,7 +237,7 @@ export async function POST(request: NextRequest) {
           };
 
           try {
-            await streamTripOrchestrator(tripRequest, send, { byokKey });
+            await streamTripOrchestrator(tripRequest, send, runtimeOpts);
           } catch {
             if (!closed && !request.signal.aborted) {
               controller.enqueue(
@@ -253,7 +268,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const result = await runTripOrchestrator(tripRequest, { byokKey });
+    const result = await runTripOrchestrator(tripRequest, runtimeOpts);
 
     return NextResponse.json(result, {
       status: 200,

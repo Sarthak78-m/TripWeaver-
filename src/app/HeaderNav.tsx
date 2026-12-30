@@ -7,12 +7,11 @@ import { usePathname } from "next/navigation";
 const NAV_ITEMS = [
   { label: "Plan a Trip", href: "/", match: (p: string) => p === "/" || p.startsWith("/plans/") },
   { label: "Destinations", href: "/destinations", match: (p: string) => p.startsWith("/destinations") },
-  { label: "How It Works", href: "/#how-it-works", match: () => false },
-  { label: "Saved Trips", href: "/account", match: (p: string) => p.startsWith("/account") },
 ] as const;
 
 export function DesktopNav() {
   const pathname = usePathname();
+  if (pathname === "/login") return null;
 
   return (
     <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
@@ -37,6 +36,37 @@ export function DesktopNav() {
   );
 }
 
+export function AccountHeaderLink() {
+  const pathname = usePathname();
+  if (pathname === "/login") return null;
+
+  return (
+    <Link
+      href="/account"
+      aria-label="Account"
+      className="flex items-center gap-2 rounded-full border border-border-warm bg-surface px-2.5 py-1.5 text-sm font-medium text-ink transition-colors hover:border-border-strong hover:bg-linen sm:pr-3.5"
+    >
+      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-linen text-ink-secondary">
+        <svg
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="8.5" r="3.5" />
+          <path d="M5 19.5c1.6-3.2 4.1-4.8 7-4.8s5.4 1.6 7 4.8" />
+        </svg>
+      </span>
+      <span className="hidden sm:inline">Account</span>
+    </Link>
+  );
+}
+
 export function MobileNav() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -53,6 +83,8 @@ export function MobileNav() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
+
+  if (pathname === "/login") return null;
 
   return (
     <div className="relative lg:hidden">

@@ -1,7 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  clearClientSession,
+  readClientSession,
+  type UserSession,
+} from "@/lib/auth/session";
 import type { PlanGenerateResult, TripPace } from "@/lib/types";
 
 const PLAN_STORAGE_PREFIX = "tripweaver:plan:";
@@ -208,7 +214,7 @@ function readPreferencesFromStorage(): {
   } catch {
     return {
       prefs: DEFAULT_PREFERENCES,
-      error: "Could not read preferences from localStorage.",
+      error: "Could not read saved preferences.",
     };
   }
 }
@@ -268,7 +274,7 @@ function readPlansFromSessionStorage(): {
       return {
         plans: [],
         corruptKeys: [],
-        error: "sessionStorage is unavailable in this browser context.",
+        error: "Browser storage is unavailable in this session.",
       };
     }
 
@@ -403,7 +409,7 @@ function readPlansFromSessionStorage(): {
     return {
       plans: [],
       corruptKeys: [],
-      error: "Access to browser sessionStorage was blocked.",
+      error: "Access to browser storage was blocked.",
     };
   }
 }
@@ -591,7 +597,9 @@ function PlusIcon() {
 }
 
 export default function AccountPage() {
+  const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
+  const [userSession, setUserSession] = useState<UserSession | null>(null);
 
   // Preferences state
   const [prefs, setPrefs] = useState<TravelPreferences>(DEFAULT_PREFERENCES);
@@ -641,8 +649,16 @@ export default function AccountPage() {
 
   useEffect(() => {
     reloadStorage();
+    setUserSession(readClientSession());
     setHydrated(true);
   }, [reloadStorage]);
+
+  function handleSignOut() {
+    clearClientSession();
+    setUserSession(null);
+    router.replace("/login");
+    router.refresh();
+  }
 
   const tabCounts = useMemo(() => {
     const counts: Record<PlanTab, number> = {
@@ -699,9 +715,9 @@ export default function AccountPage() {
       setDraftPrefs(nextPrefs);
       setEditingPrefs(false);
       setPrefsError(null);
-      flashNotice(setPrefsNotice, "Preferences saved to localStorage.");
+      flashNotice(setPrefsNotice, "Preferences saved.");
     } catch {
-      setPrefsError("Could not save preferences to localStorage.");
+      setPrefsError("Could not save preferences.");
     }
   }
 
@@ -719,7 +735,7 @@ export default function AccountPage() {
       setPrefsError(null);
       flashNotice(setPrefsNotice, "Preferences reset to defaults.");
     } catch {
-      setPrefsError("Could not reset preferences in localStorage.");
+      setPrefsError("Could not reset preferences.");
     }
   }
 
@@ -743,7 +759,7 @@ export default function AccountPage() {
 
     try {
       if (typeof window === "undefined" || !window.sessionStorage) {
-        setDraftFormError("sessionStorage is unavailable in this browser.");
+        setDraftFormError("Browser storage is unavailable in this session.");
         return;
       }
 
@@ -774,7 +790,7 @@ export default function AccountPage() {
       reloadStorage();
       flashNotice(setPlanNotice, `Draft saved for ${origin} → ${destination}.`);
     } catch {
-      setDraftFormError("Could not write draft to sessionStorage.");
+      setDraftFormError("Could not save draft in this browser session.");
     }
   }
 
@@ -830,7 +846,7 @@ export default function AccountPage() {
       setConfirmDeleteId(null);
       flashNotice(setPlanNotice, `Deleted "${plan.destination}".`);
     } catch {
-      setPlansError("Could not delete plan from sessionStorage.");
+      setPlansError("Could not delete plan from this browser session.");
     }
   }
 
@@ -842,9 +858,9 @@ export default function AccountPage() {
         }
       }
       setCorruptKeys([]);
-      flashNotice(setPlanNotice, "Cleared unreadable sessionStorage entries.");
+      flashNotice(setPlanNotice, "Cleared unreadable saved entries.");
     } catch {
-      setPlansError("Could not clear unreadable sessionStorage entries.");
+      setPlansError("Could not clear unreadable saved entries.");
     }
   }
 
@@ -935,12 +951,22 @@ export default function AccountPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <Link
-              href="/login"
-              className="inline-flex items-center justify-center rounded-xl border border-border-strong bg-surface px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-linen"
-            >
-              Sign In
-            </Link>
+            {userSession ? (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-border-strong bg-surface px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-linen"
+              >
+                Sign Out
+              </button>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex items-center justify-center rounded-xl border border-border-strong bg-surface px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-linen"
+              >
+                Sign In
+              </Link>
+            )}
             <Link
               href="/"
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-espresso px-4 py-2 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
@@ -963,10 +989,19 @@ export default function AccountPage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="font-serif text-xl font-semibold text-ink">
-                    Demo Traveler
+                    {userSession?.method === "guest"
+                      ? "Guest Traveler"
+                      : userSession
+                        ? "TripWeaver Traveler"
+                        : "Demo Traveler"}
                   </h2>
                   <p className="mt-0.5 truncate text-sm text-ink-secondary">
-                    traveler.demo@tripweaver.local
+                    {userSession?.method === "guest"
+                      ? "Guest session"
+                      : (userSession?.email ?? "traveler.demo@tripweaver.local")}
+                  </p>
+                  <p className="mt-1 text-[11px] font-medium text-accent-ink">
+                    Demo session (this browser only)
                   </p>
                 </div>
               </div>
@@ -1361,8 +1396,7 @@ export default function AccountPage() {
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
                   <span>
                     {corruptKeys.length} unreadable{" "}
-                    {corruptKeys.length === 1 ? "entry" : "entries"} skipped in
-                    sessionStorage.
+                    {corruptKeys.length === 1 ? "entry" : "entries"} skipped.
                   </span>
                   <button
                     type="button"
@@ -1385,8 +1419,7 @@ export default function AccountPage() {
                     Create a quick trip draft
                   </p>
                   <p className="mt-0.5 text-xs text-ink-muted">
-                    Saved under <code className="text-ink-secondary">tripweaver:plan:draft-*</code>{" "}
-                    in sessionStorage using your current style ({prefs.travelStyle}).
+                    Saved in this browser session using your current style ({prefs.travelStyle}).
                   </p>
 
                   {draftFormError ? (
@@ -1578,8 +1611,8 @@ export default function AccountPage() {
                                 <span className="inline-flex items-center rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-ink">
                                   {plan.conflictCount}{" "}
                                   {plan.conflictCount === 1
-                                    ? "conflict"
-                                    : "conflicts"}
+                                    ? "note"
+                                    : "notes"}
                                 </span>
                               ) : null}
                               <span className="text-[11px] font-medium capitalize text-ink-muted">

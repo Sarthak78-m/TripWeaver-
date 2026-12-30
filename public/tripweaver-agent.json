@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0",
+  "name": "TripWeaver",
+  "tagline": "One request. Multiple travel agents. One seamless journey.",
+  "capabilities": {
+    "planning": true,
+    "dietaryFilters": ["pure-veg", "veg", "jain", "vegan"],
+    "kitchenTypes": ["pure-veg", "mixed-kitchen"],
+    "amenities": ["beachside", "pool", "ac", "wifi", "parking", "breakfast"],
+    "paces": ["relaxed", "balanced", "packed"]
+  },
+  "actions": [
+    {
+      "name": "search_destinations",
+      "description": "Search destinations by query, kitchen type, and dietary preferences.",
+      "confirmationRequired": false
+    },
+    {
+      "name": "plan_trip",
+      "description": "Create a multi-day itinerary, stay room-split recommendation, dining plan, transport summary, and budget estimate.",
+      "confirmationRequired": false
+    },
+    {
+      "name": "confirm_hold",
+      "description": "Confirm a provisional stay hold after explicit traveler review of guest contact details, arrival slot, room split, and total budget.",
+      "confirmationRequired": true
+    }
+  ]
+}

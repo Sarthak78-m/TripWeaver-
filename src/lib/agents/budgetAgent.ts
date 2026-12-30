@@ -12,20 +12,19 @@ import type {
 
 const BUDGET_AGENT_VERSION = "2.1.0";
 
-type ProvenanceWithMeta = AgentProvenance & {
-  durationMs: number;
-  version: string;
-};
-
 export interface BudgetPassInput {
   request: TripRequest;
-  pass1Responses: AgentResponse<unknown>[];
+  pass1Responses?: AgentResponse<unknown>[];
+  peerResponses?: AgentResponse<unknown>[];
   currency?: string;
   itineraryEstimate?: {
     activityDaily?: number;
     activitiesCost?: number;
     localTransfersCost?: number;
   };
+  /** Ephemeral request-scoped abort/BYOK metadata; never logged or persisted. */
+  signal?: AbortSignal;
+  byokKey?: string;
 }
 
 interface DailyCostProfile {
@@ -59,11 +58,12 @@ function isStaysPayload(payload: unknown): payload is StaysPayload {
 }
 
 function deriveDailyCosts(input: BudgetPassInput): DailyCostProfile {
-  const { request, pass1Responses, itineraryEstimate } = input;
+  const { request, itineraryEstimate } = input;
+  const peerResponses = input.peerResponses ?? input.pass1Responses ?? [];
   const days = Math.max(1, request.days);
   const guests = Math.max(1, request.guests);
 
-  const staysResponse = pass1Responses.find((r) => r.agentId === "stays");
+  const staysResponse = peerResponses.find((r) => r.agentId === "stays");
   const staysPayload =
     staysResponse && isStaysPayload(staysResponse.payload)
       ? staysResponse.payload
@@ -76,7 +76,7 @@ function deriveDailyCosts(input: BudgetPassInput): DailyCostProfile {
     ? selectedStay.pricePerNight * roomsNeeded
     : 4200 * roomsNeeded;
 
-  const culinaryResponse = pass1Responses.find((r) => r.agentId === "culinary");
+  const culinaryResponse = peerResponses.find((r) => r.agentId === "culinary");
   const culinaryDailyFromPayload = readNumericField(culinaryResponse?.payload, [
     "dailyCost",
     "culinaryDaily",
@@ -93,7 +93,7 @@ function deriveDailyCosts(input: BudgetPassInput): DailyCostProfile {
       ? culinaryTotalFromPayload / days
       : guests * 650);
 
-  const mobilityResponse = pass1Responses.find((r) => r.agentId === "mobility");
+  const mobilityResponse = peerResponses.find((r) => r.agentId === "mobility");
   const mobilityDailyFromPayload = readNumericField(mobilityResponse?.payload, [
     "dailyCost",
     "mobilityDaily",
@@ -113,7 +113,7 @@ function deriveDailyCosts(input: BudgetPassInput): DailyCostProfile {
         ? 3600
         : 2400);
 
-  const itineraryResponse = pass1Responses.find((r) => r.agentId === "itinerary");
+  const itineraryResponse = peerResponses.find((r) => r.agentId === "itinerary");
   const activityDailyFromPayload = readNumericField(itineraryResponse?.payload, [
     "activityDaily",
     "dailyCost",
@@ -219,12 +219,91 @@ function buildCounterProposal(
   };
 }
 
+export function buildFallbackBudgetPayload(
+  request: TripRequest,
+  currency = "INR"
+): BudgetPayload {
+  return {
+    currency,
+    total: 0,
+    perPerson: 0,
+    breakdown: { stays: 0, mobility: 0, culinary: 0, itinerary: 0 },
+    overCap: false,
+    variance: request.budgetCap ? -request.budgetCap : 0,
+  };
+}
+
+export function applyBudgetCounterProposal(
+  budgetResponse: AgentResponse<BudgetPayload>,
+  budgetCap?: number
+): AgentResponse<BudgetPayload> {
+  if (!budgetResponse.payload?.overCap || !budgetResponse.payload.counterProposal) {
+    return budgetResponse;
+  }
+
+  const prevPayload = budgetResponse.payload;
+  const proposal = prevPayload.counterProposal!;
+  const resolvedVariance =
+    typeof budgetCap === "number" && Number.isFinite(budgetCap)
+      ? Number((proposal.adjustedTotal - budgetCap).toFixed(2))
+      : 0;
+
+  const resolutionConflict: Conflict = {
+    id: "budget-counter-proposal-applied",
+    agentId: "budget",
+    severity: "info",
+    code: "BUDGET_COUNTER_PROPOSAL_APPLIED",
+    message: `Counter-proposal applied: reduced total from ${prevPayload.currency} ${prevPayload.total.toLocaleString("en-IN")} to ${prevPayload.currency} ${proposal.adjustedTotal.toLocaleString("en-IN")}.`,
+    resolution: proposal.changes.join(" "),
+  };
+
+  return {
+    ...budgetResponse,
+    status: "success",
+    constraintsApplied: [
+      ...budgetResponse.constraintsApplied,
+      "counterProposalApplied:true",
+    ],
+    payload: {
+      ...prevPayload,
+      total: proposal.adjustedTotal,
+      perPerson: proposal.adjustedPerPerson,
+      overCap:
+        typeof budgetCap === "number" && Number.isFinite(budgetCap)
+          ? proposal.adjustedTotal > budgetCap
+          : false,
+      variance: resolvedVariance,
+    },
+    conflicts: [
+      ...budgetResponse.conflicts.filter((c) => c.code !== "BUDGET_OVER_CAP"),
+      resolutionConflict,
+    ],
+  };
+}
+
+export function collectPlanConflicts(
+  responses: AgentResponse<unknown>[]
+): Conflict[] {
+  const seen = new Set<string>();
+  const merged: Conflict[] = [];
+  for (const response of responses) {
+    for (const conflict of response.conflicts) {
+      if (!seen.has(conflict.id)) {
+        seen.add(conflict.id);
+        merged.push(conflict);
+      }
+    }
+  }
+  return merged;
+}
+
 export async function runBudgetAgent(
   input: BudgetPassInput
 ): Promise<AgentResponse<BudgetPayload>> {
   const startMs = performance.now();
   const timestamp = new Date().toISOString();
-  const { request, pass1Responses, currency = "INR" } = input;
+  const { request, currency = "INR" } = input;
+  const peerResponses = input.peerResponses ?? input.pass1Responses ?? [];
   const guests = Math.max(1, request.guests);
   const days = Math.max(1, request.days);
   const nights = Math.max(1, request.nights);
@@ -281,13 +360,14 @@ export async function runBudgetAgent(
     `days:${days}`,
     `nights:${nights}`,
     ...(hasCap ? [`budgetCap:${budgetCap}`] : []),
-    ...pass1Responses.map((r) => `reconciled:${r.agentId}`),
+    ...peerResponses.map((r) => `reconciled:${r.agentId}`),
   ];
 
   const durationMs = Math.max(0, Math.round(performance.now() - startMs));
-  const provenance: ProvenanceWithMeta[] = [
+  const provenance: AgentProvenance[] = [
     {
       source: "tripweaver:budget-reconciler-v2",
+      mode: "agent",
       version: BUDGET_AGENT_VERSION,
       durationMs,
       timestamp,

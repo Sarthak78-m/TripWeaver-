@@ -1,5 +1,6 @@
 import { toSlug } from "../../data/destinationRepo";
 import type { KitchenType } from "../../data/types";
+import { getDestinationWeather } from "../geo/weatherService";
 import type {
   AgentProvenance,
   AgentResponse,
@@ -518,6 +519,11 @@ export async function runItineraryAgent(
   const startedAt = performance.now();
   const pace: TripPace = request.pace ?? "balanced";
   const ctx = await resolveDestinationContext(request.destination);
+  const weather = await getDestinationWeather(ctx.destination.coordinates, {
+    days: request.days,
+    region: ctx.destination.region || ctx.destination.state,
+    signal: runtime?.signal,
+  });
 
   const destResp = Array.isArray(peerInput)
     ? findPeerResponse<DestinationPayload>(peerInput, "destination")
@@ -579,10 +585,28 @@ export async function runItineraryAgent(
   const titleMap = new Map(
     (llmResult.data.dayTitles ?? []).map((t) => [t.day, t.title])
   );
-  const finalDays = baseDays.map((day) => {
+  const finalDays = baseDays.map((day, idx) => {
     const refined = titleMap.get(day.day);
-    return refined ? { ...day, title: refined } : day;
+    const dayWeather = weather.days[idx]?.advisory ?? weather.advisory;
+    return {
+      ...day,
+      ...(refined ? { title: refined } : {}),
+      ...(dayWeather ? { weatherNote: dayWeather } : {}),
+    };
   });
+
+  if (!weather.degraded && weather.days.some((d) => d.precipitationProbability >= 70 || d.maxTempC >= 38)) {
+    conflicts.push({
+      id: "itinerary-weather-advisory",
+      agentId: "itinerary",
+      severity: "info",
+      code: "ITINERARY_WEATHER_ADVISORY",
+      message: weather.advisory,
+      resolution:
+        weather.bestWindowHint ??
+        "Prefer morning outdoor sightseeing and keep afternoon stops flexible.",
+    });
+  }
 
   const activityDaily = PACE_ACTIVITY_RATE[pace] * Math.max(1, request.guests);
   const estimatedCost = activityDaily * Math.max(1, request.days);
@@ -595,6 +619,7 @@ export async function runItineraryAgent(
     totalDays: finalDays.length,
     days: finalDays,
     summaryNote: llmResult.data.summaryNote,
+    weatherAdvisory: weather.advisory,
     activityDaily,
     estimatedCost,
     confidence: llmResult.data.confidence,

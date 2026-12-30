@@ -1,5 +1,6 @@
 import { normalizeText, toSlug } from "../../data/destinationRepo";
 import type { Coordinates, DestinationSpot } from "../../data/types";
+import { getDestinationWeather } from "../geo/weatherService";
 import type {
   AgentProvenance,
   AgentResponse,
@@ -194,6 +195,11 @@ export async function runDestinationAgent(
   const startedAt = performance.now();
   const requestedDietary = normalizeDietaryList(request.dietary);
   const ctx = await resolveDestinationContext(request.destination);
+  const weather = await getDestinationWeather(ctx.destination.coordinates, {
+    days: request.days,
+    region: ctx.destination.region || ctx.destination.state,
+    signal: runtime?.signal,
+  });
   const baseClusters = clusterDestinationHighlights(ctx);
   const baseConfidence =
     ctx.source === "db" ? 0.92 : ctx.source === "json" ? 0.87 : 0.82;
@@ -287,6 +293,7 @@ export async function runDestinationAgent(
       highlights.length > 0 ? highlights : [`${ctx.destination.name} Highlights`],
     clusters: enrichedClusters,
     suitabilityNote: llmResult.data.suitabilityNote,
+    weatherAdvisory: weather.advisory,
     confidence: llmResult.data.confidence,
   });
 

@@ -1,13 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
-
-type UserSession = {
-  email: string;
-  method: "email" | "google";
-  rememberMe: boolean;
-};
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
+import {
+  clearClientSession,
+  persistClientSession,
+  readClientSession,
+  sanitizeNextPath,
+  type UserSession,
+} from "@/lib/auth/session";
 
 function GoogleMark() {
   return (
@@ -114,13 +116,28 @@ function ArrowRightIcon() {
   );
 }
 
-export default function LoginPage() {
+function LoginContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const nextPath = sanitizeNextPath(searchParams.get("next"));
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [session, setSession] = useState<UserSession | null>(null);
+
+  useEffect(() => {
+    setSession(readClientSession());
+  }, []);
+
+  function completeSignIn(newSession: UserSession) {
+    persistClientSession(newSession);
+    setSession(newSession);
+    router.replace(nextPath);
+    router.refresh();
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -138,27 +155,42 @@ export default function LoginPage() {
 
     setError(null);
     setPassword("");
-    setSession({
+    completeSignIn({
       email: trimmedEmail,
       method: "email",
       rememberMe,
+      signedInAt: new Date().toISOString(),
     });
   }
 
   function handleGoogleSignIn() {
     setError(null);
     setPassword("");
-    setSession({
+    completeSignIn({
       email: "traveler@gmail.com",
       method: "google",
       rememberMe,
+      signedInAt: new Date().toISOString(),
+    });
+  }
+
+  function handleGuestContinue() {
+    setError(null);
+    setPassword("");
+    completeSignIn({
+      email: "guest@tripweaver.local",
+      method: "guest",
+      rememberMe: false,
+      signedInAt: new Date().toISOString(),
     });
   }
 
   function handleSignOut() {
+    clearClientSession();
     setSession(null);
     setPassword("");
     setError(null);
+    router.refresh();
   }
 
   return (
@@ -200,12 +232,25 @@ export default function LoginPage() {
               </div>
 
               <div className="flex flex-col gap-2.5">
+                {nextPath !== "/" && (
+                  <Link
+                    href={nextPath}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-espresso px-4 py-2.5 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
+                  >
+                    <span>Continue to {nextPath}</span>
+                    <ArrowRightIcon />
+                  </Link>
+                )}
                 <Link
                   href="/"
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-espresso px-4 py-2.5 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
+                  className={
+                    nextPath !== "/"
+                      ? "inline-flex w-full items-center justify-center rounded-xl border border-border-strong bg-surface px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-linen"
+                      : "inline-flex w-full items-center justify-center gap-2 rounded-xl bg-espresso px-4 py-2.5 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
+                  }
                 >
                   <span>Go to Trip Planner</span>
-                  <ArrowRightIcon />
+                  {nextPath === "/" && <ArrowRightIcon />}
                 </Link>
                 <Link
                   href="/account"
@@ -343,31 +388,41 @@ export default function LoginPage() {
             </form>
           )}
 
-          <div className="mt-6 space-y-3 border-t border-border-warm pt-5 text-center">
-            <p className="text-sm text-ink-secondary">
-              New to TripWeaver?{" "}
-              <Link
-                href="/account"
-                className="font-semibold text-accent transition-colors hover:text-accent-hover hover:underline"
+          {!session && (
+            <div className="mt-6 border-t border-border-warm pt-5 text-center">
+              <button
+                type="button"
+                onClick={handleGuestContinue}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border-warm bg-linen/55 px-4 py-2 text-sm font-medium text-ink-secondary transition-colors hover:border-border-strong hover:bg-linen hover:text-ink"
               >
-                Create an account
-              </Link>
-            </p>
-
-            <Link
-              href="/"
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-border-warm bg-linen/55 px-4 py-2 text-sm font-medium text-ink-secondary transition-colors hover:border-border-strong hover:bg-linen hover:text-ink"
-            >
-              <span>Continue as Guest</span>
-              <ArrowRightIcon />
-            </Link>
-          </div>
+                <span>Continue as Guest</span>
+                <ArrowRightIcon />
+              </button>
+            </div>
+          )}
         </div>
 
-        <p className="mt-4 text-center text-xs text-ink-muted">
-          Your travel preferences and saved trips stay private to your account.
-        </p>
+        <div className="mt-4 rounded-xl border border-border-warm bg-linen/70 px-3.5 py-2.5 text-center text-xs leading-relaxed text-ink-secondary">
+          <span className="font-semibold text-ink">Demo session:</span>{" "}
+          Your sign-in stays private in this browser for route access.
+        </div>
       </div>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="flex min-h-[calc(100vh-11rem)] items-center justify-center bg-ivory px-4 py-12">
+          <div className="tw-surface-card w-full max-w-md rounded-2xl p-8 text-center text-sm text-ink-secondary">
+            Loading sign in…
+          </div>
+        </main>
+      }
+    >
+      <LoginContent />
+    </Suspense>
   );
 }

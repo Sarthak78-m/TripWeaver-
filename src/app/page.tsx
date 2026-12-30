@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type {
   AgentId,
-  AgentResponse,
   BudgetPayload,
   Conflict,
   PlanGenerateResult,
@@ -65,14 +64,54 @@ const AGENT_ORDER: AgentId[] = [
   "budget",
 ];
 
-const AGENT_LABELS: Record<AgentId, { title: string; pass: string }> = {
-  destination: { title: "Destination Agent", pass: "Pass 1" },
-  stays: { title: "Stays Agent", pass: "Pass 1" },
-  culinary: { title: "Culinary Agent", pass: "Pass 1" },
-  mobility: { title: "Mobility Agent", pass: "Pass 1" },
-  itinerary: { title: "Itinerary Agent", pass: "Pass 2" },
-  budget: { title: "Budget Agent", pass: "Pass 2" },
+const AGENT_LABELS: Record<AgentId, { title: string; role: string }> = {
+  destination: {
+    title: "Destination",
+    role: "Highlights & suitability",
+  },
+  stays: {
+    title: "Stays",
+    role: "Rooms & amenities",
+  },
+  culinary: {
+    title: "Dining",
+    role: "Local & dietary options",
+  },
+  mobility: {
+    title: "Transport",
+    role: "Routes & transfers",
+  },
+  itinerary: {
+    title: "Itinerary",
+    role: "Day-by-day schedule",
+  },
+  budget: {
+    title: "Budget",
+    role: "Cost estimate & fit",
+  },
 };
+
+const AMENITY_LABELS: Record<string, string> = {
+  ac: "AC",
+  wifi: "Wi-Fi",
+  tv: "TV",
+};
+
+function formatAmenityLabel(amenity: string): string {
+  const key = amenity.trim().toLowerCase();
+  if (AMENITY_LABELS[key]) return AMENITY_LABELS[key];
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function formatReadableDate(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 type RuntimeAgentStatus =
   | "pending"
@@ -106,6 +145,7 @@ interface TripFormState {
   budgetInr: string;
   pace: TravelPaceLabel;
   preferences: PreferenceChip[];
+  applyCounterProposal: boolean;
 }
 
 interface FormErrors {
@@ -124,6 +164,8 @@ interface ApiGenerateRequestBody {
   dietary?: string[];
   amenities?: string[];
   budgetCap?: number;
+  applyCounterProposal?: boolean;
+  byokProvider?: { provider: string; model?: string };
 }
 
 interface ParsedSseFrame {
@@ -131,12 +173,7 @@ interface ParsedSseFrame {
   data: string;
 }
 
-interface SubmittedContext {
-  hadPromptText: boolean;
-  hadMinimalTravel: boolean;
-}
-
-const INITIAL_FORM: TripFormState = {
+const EMPTY_FORM: TripFormState = {
   prompt: "",
   origin: "",
   destination: "",
@@ -145,6 +182,7 @@ const INITIAL_FORM: TripFormState = {
   budgetInr: "",
   pace: "Balanced",
   preferences: [],
+  applyCounterProposal: false,
 };
 
 const TARKARLI_EXAMPLE: TripFormState = {
@@ -162,49 +200,52 @@ const TARKARLI_EXAMPLE: TripFormState = {
     "Pure Vegetarian",
     "Minimal Travel",
   ],
+  applyCounterProposal: false,
 };
+
+const INITIAL_FORM: TripFormState = EMPTY_FORM;
 
 function createInitialAgentStates(): Record<AgentId, AgentLiveState> {
   return {
     destination: {
       status: "pending",
       progress: 0,
-      message: "Waiting for backend stream.",
+      message: "Waiting to start.",
       timestamp: null,
       conflicts: [],
     },
     stays: {
       status: "pending",
       progress: 0,
-      message: "Waiting for backend stream.",
+      message: "Waiting to start.",
       timestamp: null,
       conflicts: [],
     },
     culinary: {
       status: "pending",
       progress: 0,
-      message: "Waiting for backend stream.",
+      message: "Waiting to start.",
       timestamp: null,
       conflicts: [],
     },
     mobility: {
       status: "pending",
       progress: 0,
-      message: "Waiting for backend stream.",
+      message: "Waiting to start.",
       timestamp: null,
       conflicts: [],
     },
     itinerary: {
       status: "pending",
       progress: 0,
-      message: "Waiting for backend stream.",
+      message: "Waiting to start.",
       timestamp: null,
       conflicts: [],
     },
     budget: {
       status: "pending",
       progress: 0,
-      message: "Waiting for backend stream.",
+      message: "Waiting to start.",
       timestamp: null,
       conflicts: [],
     },
@@ -233,6 +274,7 @@ function mapFormToApiPayload(form: TripFormState): ApiGenerateRequestBody {
   if (dietary.length > 0) body.dietary = dietary;
   if (amenities.length > 0) body.amenities = amenities;
   if (form.budgetInr.trim()) body.budgetCap = Number(form.budgetInr);
+  if (form.applyCounterProposal) body.applyCounterProposal = true;
 
   return body;
 }
@@ -270,40 +312,6 @@ function formatInr(amount: number, currency = "INR"): string {
   return `${currency} ${rounded.toLocaleString("en-IN")}`;
 }
 
-function classifyProvenance(
-  agentId: AgentId,
-  response?: AgentResponse<unknown>,
-): { label: string; tone: "mock" | "catalog" | "calculated" | "other" } {
-  const firstEntry = response?.provenance?.[0] as
-    | { source?: string; mode?: string }
-    | undefined;
-  const mode = firstEntry?.mode ?? "";
-  const source = firstEntry?.source ?? "";
-
-  if (mode === "dynamic-mock" || source.includes("mock")) {
-    return { label: "Mock / simulated data", tone: "mock" };
-  }
-  if (agentId === "stays") {
-    return { label: "Static catalog data", tone: "catalog" };
-  }
-  if (agentId === "budget") {
-    return { label: "Calculated results", tone: "calculated" };
-  }
-  return { label: "Simulated backend output", tone: "other" };
-}
-
-function provenanceBadgeClass(
-  tone: "mock" | "catalog" | "calculated" | "other",
-): string {
-  if (tone === "catalog") {
-    return "border-border-strong bg-linen text-ink-secondary";
-  }
-  if (tone === "calculated") {
-    return "border-accent/35 bg-accent-soft text-accent-ink";
-  }
-  return "border-border-warm bg-ivory text-ink-muted";
-}
-
 function statusBadgeMeta(status: RuntimeAgentStatus): {
   label: string;
   classes: string;
@@ -312,31 +320,26 @@ function statusBadgeMeta(status: RuntimeAgentStatus): {
   switch (status) {
     case "running":
       return {
-        label: "Running",
+        label: "In Progress",
         classes: "border-accent/40 bg-accent-soft text-accent-ink",
         barClass: "bg-accent",
       };
     case "success":
       return {
-        label: "Complete",
+        label: "Ready",
         classes: "border-emerald-700/25 bg-emerald-50 text-emerald-900",
         barClass: "bg-emerald-700",
       };
     case "conflict":
-      return {
-        label: "Conflict",
-        classes: "border-amber-700/30 bg-amber-50 text-amber-900",
-        barClass: "bg-amber-600",
-      };
     case "degraded":
       return {
-        label: "Degraded",
+        label: "Needs Attention",
         classes: "border-amber-700/30 bg-amber-50 text-amber-900",
         barClass: "bg-amber-600",
       };
     case "error":
       return {
-        label: "Error",
+        label: "Unavailable",
         classes: "border-danger/35 bg-danger-soft text-danger",
         barClass: "bg-danger",
       };
@@ -489,13 +492,12 @@ const PLAN_STORAGE_PREFIX = "tripweaver:plan:";
 
 function savePlanToSessionStorage(
   result: PlanGenerateResult,
-  context: SubmittedContext,
 ): { saved: boolean; error?: string } {
   try {
     if (typeof window === "undefined" || !window.sessionStorage) {
       return {
         saved: false,
-        error: "sessionStorage is unavailable in this browser context.",
+        error: "Browser storage is unavailable.",
       };
     }
     const sanitizedResult: PlanGenerateResult = {
@@ -510,7 +512,6 @@ function savePlanToSessionStorage(
       `${PLAN_STORAGE_PREFIX}${result.planId}`,
       JSON.stringify({
         result: sanitizedResult,
-        context,
       }),
     );
     return { saved: true };
@@ -519,8 +520,8 @@ function savePlanToSessionStorage(
       saved: false,
       error:
         err instanceof Error
-          ? `Could not save plan in sessionStorage: ${err.message}`
-          : "Could not save plan in sessionStorage.",
+          ? `Could not save plan locally: ${err.message}`
+          : "Could not save plan locally.",
     };
   }
 }
@@ -616,21 +617,46 @@ export default function HomePage() {
   const [streamError, setStreamError] = useState<string | null>(null);
   const [result, setResult] = useState<PlanGenerateResult | null>(null);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
-  const [submittedContext, setSubmittedContext] =
-    useState<SubmittedContext | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
-  const submittedContextRef = useRef<SubmittedContext>({
-    hadPromptText: false,
-    hadMinimalTravel: false,
-  });
   const coordinationSectionRef = useRef<HTMLElement | null>(null);
   const paceButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const isStreaming = streamStatus === "streaming";
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window.location.search) {
+      const sp = new URLSearchParams(window.location.search);
+      const destParam = sp.get("destination")?.trim();
+      if (destParam) {
+        const daysParam = sp.get("days")?.trim();
+        const guestsParam = sp.get("guests")?.trim();
+        const amenitiesParam = sp.get("amenities")?.toLowerCase() ?? "";
+        const dietaryParam = sp.get("dietary")?.toLowerCase() ?? "";
+
+        const nextPrefs: PreferenceChip[] = [];
+        if (amenitiesParam.includes("beach")) nextPrefs.push("Beachside");
+        if (amenitiesParam.includes("pool")) nextPrefs.push("Swimming Pool");
+        if (
+          dietaryParam.includes("pure-veg") ||
+          dietaryParam.includes("vegetarian")
+        ) {
+          nextPrefs.push("Pure Vegetarian");
+        }
+        if (dietaryParam.includes("vegan")) nextPrefs.push("Vegan");
+        if (dietaryParam.includes("jain")) nextPrefs.push("Jain Friendly");
+
+        setForm((current) => ({
+          ...current,
+          destination: destParam,
+          ...(daysParam ? { days: daysParam } : {}),
+          ...(guestsParam ? { guests: guestsParam } : {}),
+          ...(nextPrefs.length > 0 ? { preferences: nextPrefs } : {}),
+        }));
+      }
+    }
+
     return () => {
       abortControllerRef.current?.abort();
     };
@@ -644,7 +670,6 @@ export default function HomePage() {
     setStreamError(null);
     setResult(null);
     setStorageNotice(null);
-    setSubmittedContext(null);
   }
 
   function togglePreference(chip: PreferenceChip) {
@@ -679,7 +704,7 @@ export default function HomePage() {
       abortControllerRef.current = null;
       requestIdRef.current += 1;
     }
-    setForm(INITIAL_FORM);
+    setForm(EMPTY_FORM);
     setErrors({});
     resetRunState();
   }
@@ -781,9 +806,7 @@ export default function HomePage() {
             status: rawStatus,
             progress: 100,
             conflicts: resp.conflicts,
-            message:
-              next[resp.agentId].message ||
-              `Completed (${String(resp.status)}).`,
+            message: next[resp.agentId].message || "Ready.",
             timestamp: event.timestamp,
           };
         }
@@ -791,15 +814,12 @@ export default function HomePage() {
       });
       setStreamConflicts(event.result.conflicts);
 
-      const persisted = savePlanToSessionStorage(
-        event.result,
-        submittedContextRef.current,
-      );
+      const persisted = savePlanToSessionStorage(event.result);
       if (persisted.saved) {
         setStorageNotice(null);
       } else {
         setStorageNotice(
-          `${persisted.error ?? "sessionStorage unavailable."} Showing full plan inline below instead.`,
+          `${persisted.error ?? "Browser storage unavailable."} Showing your full plan below instead.`,
         );
       }
       return persisted.saved ? event.result.planId : null;
@@ -819,10 +839,6 @@ export default function HomePage() {
 
     setErrors({});
     const payload = mapFormToApiPayload(form);
-    const context: SubmittedContext = {
-      hadPromptText: Boolean(form.prompt.trim()),
-      hadMinimalTravel: form.preferences.includes("Minimal Travel"),
-    };
 
     const nextReqId = requestIdRef.current + 1;
     requestIdRef.current = nextReqId;
@@ -830,8 +846,6 @@ export default function HomePage() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    submittedContextRef.current = context;
-    setSubmittedContext(context);
     setAgentStates(createInitialAgentStates());
     setStreamConflicts([]);
     setFrameWarnings([]);
@@ -850,12 +864,14 @@ export default function HomePage() {
     let sawComplete = false;
 
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      };
+
       const response = await fetch("/api/plans/generate?stream=1", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "text/event-stream",
-        },
+        headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
@@ -941,7 +957,7 @@ export default function HomePage() {
           if (!isSseEvent(parsed)) {
             setFrameWarnings((prev) => [
               ...prev,
-              "Received an unrecognized SSE event payload.",
+              "Received an unexpected update from the server.",
             ]);
             return;
           }
@@ -955,7 +971,7 @@ export default function HomePage() {
         } catch {
           setFrameWarnings((prev) => [
             ...prev,
-            "Skipped a malformed SSE frame that could not be parsed as JSON.",
+            "Skipped an unreadable update frame.",
           ]);
         }
       };
@@ -999,7 +1015,7 @@ export default function HomePage() {
       if (!sawStreamError) {
         setStreamStatus("error");
         setStreamError(
-          "Stream ended before the final agent:complete event was received.",
+          "Connection ended before your travel plan finished generating.",
         );
       }
     } catch (err) {
@@ -1015,7 +1031,7 @@ export default function HomePage() {
       const message =
         err instanceof Error
           ? `Connection interrupted: ${err.message}`
-          : "Network error while streaming from /api/plans/generate.";
+          : "Network error while generating your trip plan.";
       setStreamStatus("error");
       setStreamError(message);
     } finally {
@@ -1062,7 +1078,6 @@ export default function HomePage() {
     : undefined;
 
   const hasBudgetCap = typeof result?.requestEcho.budgetCap === "number";
-  const hasMinimalTravelSelected = form.preferences.includes("Minimal Travel");
 
   return (
     <main className="relative">
@@ -1092,17 +1107,12 @@ export default function HomePage() {
           >
             {/* Primary Prompt Field */}
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="trip-prompt"
-                  className="text-sm font-semibold text-ink"
-                >
-                  Your travel request
-                </label>
-                <span className="text-xs text-ink-muted">
-                  Local note only · not parsed by backend
-                </span>
-              </div>
+              <label
+                htmlFor="trip-prompt"
+                className="block text-sm font-semibold text-ink"
+              >
+                Your travel request
+              </label>
               <textarea
                 id="trip-prompt"
                 name="prompt"
@@ -1112,7 +1122,7 @@ export default function HomePage() {
                   const value = event.target.value;
                   setForm((current) => ({ ...current, prompt: value }));
                 }}
-                placeholder="Optional note for your trip (natural-language parsing is not yet supported by the backend — use the structured fields below)."
+                placeholder="Describe your ideal trip — e.g. beachside stay, pure vegetarian dining, relaxed pace."
                 className="mt-1.5 block w-full resize-y rounded-xl border border-border-strong bg-surface px-4 py-2.5 text-[15px] leading-relaxed text-ink placeholder:text-ink-muted/75 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
               />
             </div>
@@ -1412,7 +1422,6 @@ export default function HomePage() {
               <div className="mt-2 flex flex-wrap gap-2">
                 {PREFERENCE_CHIPS.map((chip) => {
                   const selected = form.preferences.includes(chip);
-                  const isUnsupported = chip === "Minimal Travel";
                   return (
                     <button
                       key={chip}
@@ -1441,21 +1450,10 @@ export default function HomePage() {
                         </svg>
                       )}
                       {chip}
-                      {isUnsupported && (
-                        <span className="text-[10px] font-normal opacity-80">
-                          (local note)
-                        </span>
-                      )}
                     </button>
                   );
                 })}
               </div>
-              {hasMinimalTravelSelected && (
-                <p className="mt-2 text-xs text-ink-muted">
-                  Minimal Travel is not yet enforced by the backend API and will
-                  not alter route optimization.
-                </p>
-              )}
             </fieldset>
 
             {/* Form Actions */}
@@ -1479,7 +1477,7 @@ export default function HomePage() {
                     <path d="M5 5l14 14M19 5L5 19" />
                     <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
                   </svg>
-                  {isStreaming ? "Coordinating..." : "Coordinate Trip Plan"}
+                  {isStreaming ? "Creating Plan..." : "Create Trip Plan"}
                 </button>
 
                 {isStreaming && (
@@ -1509,10 +1507,6 @@ export default function HomePage() {
                   Clear
                 </button>
               </div>
-
-              <p className="text-[11px] leading-snug text-ink-muted sm:max-w-[230px] sm:text-right">
-                Streams via <code className="text-[10px]">POST /api/plans/generate?stream=1</code>.
-              </p>
             </div>
           </form>
         </div>
@@ -1530,16 +1524,11 @@ export default function HomePage() {
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent-ink">
-                  SSE Stream Execution
+                  Preparing Your Trip
                 </p>
                 <h2 className="mt-1.5 font-serif text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-                  Agent Coordination &amp; Plan Output
+                  Building Your Travel Plan
                 </h2>
-                <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-ink-secondary">
-                  Streaming executes on the server in real time, but underlying
-                  data uses mock/simulated responses, a static stay catalog, and
-                  deterministic calculations — not live external travel APIs.
-                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1549,31 +1538,17 @@ export default function HomePage() {
                     onClick={handleCancel}
                     className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2 text-xs font-semibold text-danger transition-colors hover:bg-danger/10"
                   >
-                    Cancel Generation
+                    Cancel
                   </button>
                 )}
                 <span className="inline-flex items-center rounded-full border border-border-strong bg-surface px-3 py-1 text-xs font-semibold text-ink">
-                  {streamStatus === "streaming" && "Streaming…"}
-                  {streamStatus === "complete" && "Stream Complete"}
+                  {streamStatus === "streaming" && "Planning…"}
+                  {streamStatus === "complete" && "Ready"}
                   {streamStatus === "cancelled" && "Cancelled"}
                   {streamStatus === "error" && "Error"}
                 </span>
               </div>
             </div>
-
-            {/* Unsupported input disclosures */}
-            {(submittedContext?.hadPromptText ||
-              submittedContext?.hadMinimalTravel) && (
-              <div className="mt-5 rounded-xl border border-border-strong bg-surface px-4 py-3 text-xs leading-relaxed text-ink-secondary">
-                <span className="font-semibold text-ink">
-                  Input scope note:
-                </span>{" "}
-                {submittedContext.hadPromptText &&
-                  "Natural-language prompt text was kept locally and is not parsed by the backend. "}
-                {submittedContext.hadMinimalTravel &&
-                  "Minimal Travel is not yet supported or enforced by the backend."}
-              </div>
-            )}
 
             {/* Stream Error / Cancellation Banner */}
             {streamError && (
@@ -1615,10 +1590,6 @@ export default function HomePage() {
                 const state = agentStates[agentId];
                 const meta = AGENT_LABELS[agentId];
                 const badge = statusBadgeMeta(state.status);
-                const resp = result?.responses.find(
-                  (r) => r.agentId === agentId,
-                );
-                const prov = classifyProvenance(agentId, resp);
 
                 return (
                   <article
@@ -1627,12 +1598,12 @@ export default function HomePage() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-                          {meta.pass}
-                        </p>
                         <h3 className="text-sm font-semibold text-ink">
                           {meta.title}
                         </h3>
+                        <p className="text-[11px] text-ink-muted">
+                          {meta.role}
+                        </p>
                       </div>
                       <span
                         className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.classes}`}
@@ -1667,31 +1638,23 @@ export default function HomePage() {
                       {state.message}
                     </p>
 
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border-warm pt-2.5">
-                      <span
-                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium ${provenanceBadgeClass(
-                          prov.tone,
-                        )}`}
-                      >
-                        {prov.label}
-                      </span>
-                      {state.conflicts.length > 0 && (
+                    {state.conflicts.length > 0 && (
+                      <div className="mt-3 flex items-center justify-end border-t border-border-warm pt-2.5">
                         <span className="text-[10px] font-semibold text-amber-900">
-                          {state.conflicts.length} conflict
-                          {state.conflicts.length === 1 ? "" : "s"}
+                          Needs attention
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </article>
                 );
               })}
             </div>
 
-            {/* Streamed Conflicts (before or after complete) */}
+            {/* Streamed Planning Notes (before complete) */}
             {streamConflicts.length > 0 && !result && (
               <div className="mt-6 rounded-2xl border border-amber-700/30 bg-amber-50/70 p-4">
                 <h3 className="text-sm font-semibold text-amber-950">
-                  Reported Conflicts ({streamConflicts.length})
+                  Planning Notes ({streamConflicts.length})
                 </h3>
                 <ul className="mt-2 space-y-2 text-xs text-amber-950">
                   {streamConflicts.map((conflict) => (
@@ -1699,11 +1662,10 @@ export default function HomePage() {
                       key={conflict.id}
                       className="rounded-lg border border-amber-700/20 bg-surface p-3"
                     >
-                      <span className="font-semibold uppercase tracking-wide text-amber-900">
-                        [{conflict.severity}] {conflict.agentId} ·{" "}
-                        {conflict.code}
+                      <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                        {AGENT_LABELS[conflict.agentId]?.title ?? "Trip Note"}
                       </span>
-                      <p className="mt-1 text-ink-secondary">
+                      <p className="mt-1.5 text-ink-secondary">
                         {conflict.message}
                       </p>
                     </li>
@@ -1712,13 +1674,13 @@ export default function HomePage() {
               </div>
             )}
 
-            {/* Inline Result Preview (after agent:complete) */}
+            {/* Inline Result Preview */}
             {result && (
               <div className="tw-surface-card mt-8 rounded-2xl p-5 sm:p-7">
                 <div className="flex flex-col gap-3 border-b border-border-warm pb-5 sm:flex-row sm:items-start sm:justify-between">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-[0.14em] text-accent-ink">
-                      Inline Plan Result
+                      Your Travel Plan
                     </p>
                     <h3 className="mt-1 font-serif text-2xl font-semibold text-ink sm:text-3xl">
                       {result.requestEcho.origin
@@ -1726,8 +1688,7 @@ export default function HomePage() {
                         : result.requestEcho.destination}
                     </h3>
                     <p className="mt-1 text-xs text-ink-muted">
-                      Plan ID: <code>{result.planId}</code> · Generated:{" "}
-                      {result.generatedAt}
+                      Prepared {formatReadableDate(result.generatedAt)}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1739,9 +1700,6 @@ export default function HomePage() {
                         Open Results Page →
                       </Link>
                     )}
-                    <span className="inline-flex shrink-0 items-center rounded-full border border-border-strong bg-linen px-3 py-1 text-xs font-medium text-ink-secondary">
-                      sessionStorage (tab only)
-                    </span>
                   </div>
                 </div>
 
@@ -1786,7 +1744,7 @@ export default function HomePage() {
 
                   <div className="rounded-xl border border-border-warm bg-ivory p-3.5">
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
-                      Reconciled Budget
+                      Estimated Budget
                     </p>
                     <p className="mt-1 text-lg font-semibold text-ink">
                       {budgetPayload
@@ -1799,14 +1757,14 @@ export default function HomePage() {
                           budgetPayload.perPerson,
                           budgetPayload.currency,
                         )}{" "}
-                        / guest · Calculated
+                        / guest
                       </p>
                     )}
                   </div>
 
                   <div className="rounded-xl border border-border-warm bg-ivory p-3.5">
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
-                      Budget Cap Status
+                      Budget Status
                     </p>
                     {hasBudgetCap && budgetPayload ? (
                       <>
@@ -1817,10 +1775,10 @@ export default function HomePage() {
                               : "text-emerald-900"
                           }`}
                         >
-                          {budgetPayload.overCap ? "Over Cap" : "Within Cap"}
+                          {budgetPayload.overCap ? "Over Budget" : "Within Budget"}
                         </p>
                         <p className="text-xs text-ink-secondary">
-                          Cap:{" "}
+                          Budget cap:{" "}
                           {formatInr(
                             result.requestEcho.budgetCap as number,
                             budgetPayload.currency,
@@ -1841,10 +1799,10 @@ export default function HomePage() {
                     ) : (
                       <>
                         <p className="mt-1 text-lg font-semibold text-ink">
-                          No Cap Set
+                          Flexible Budget
                         </p>
                         <p className="text-xs text-ink-secondary">
-                          Add an INR cap to check variance
+                          Add a budget cap to track spending
                         </p>
                       </>
                     )}
@@ -1854,14 +1812,9 @@ export default function HomePage() {
                 {/* Budget Breakdown */}
                 {budgetPayload && (
                   <div className="mt-6 rounded-xl border border-border-warm bg-surface p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-sm font-semibold text-ink">
-                        Budget Breakdown
-                      </h4>
-                      <span className="rounded-md border border-accent/35 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent-ink">
-                        Calculated results
-                      </span>
-                    </div>
+                    <h4 className="text-sm font-semibold text-ink">
+                      Budget Breakdown
+                    </h4>
                     <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                       <div>
                         <p className="text-ink-muted">Stays</p>
@@ -1873,7 +1826,7 @@ export default function HomePage() {
                         </p>
                       </div>
                       <div>
-                        <p className="text-ink-muted">Culinary</p>
+                        <p className="text-ink-muted">Dining</p>
                         <p className="mt-0.5 font-semibold text-ink">
                           {formatInr(
                             budgetPayload.breakdown.culinary,
@@ -1882,7 +1835,7 @@ export default function HomePage() {
                         </p>
                       </div>
                       <div>
-                        <p className="text-ink-muted">Mobility</p>
+                        <p className="text-ink-muted">Transport</p>
                         <p className="mt-0.5 font-semibold text-ink">
                           {formatInr(
                             budgetPayload.breakdown.mobility,
@@ -1891,7 +1844,7 @@ export default function HomePage() {
                         </p>
                       </div>
                       <div>
-                        <p className="text-ink-muted">Itinerary</p>
+                        <p className="text-ink-muted">Activities</p>
                         <p className="mt-0.5 font-semibold text-ink">
                           {formatInr(
                             budgetPayload.breakdown.itinerary,
@@ -1908,7 +1861,7 @@ export default function HomePage() {
                   <div className="mt-5 rounded-xl border border-accent/40 bg-accent-soft/65 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="text-sm font-semibold text-accent-ink">
-                        Budget Counter-Proposal Returned
+                        Suggested Budget Adjustments
                       </h4>
                       <span className="text-xs font-semibold text-ink">
                         Adjusted Total:{" "}
@@ -1939,11 +1892,11 @@ export default function HomePage() {
                   </div>
                 )}
 
-                {/* Agent Conflicts */}
+                {/* Planning Notes */}
                 {result.conflicts.length > 0 && (
                   <div className="mt-5 rounded-xl border border-amber-700/30 bg-amber-50/70 p-4">
                     <h4 className="text-sm font-semibold text-amber-950">
-                      Agent Conflicts ({result.conflicts.length})
+                      Planning Notes ({result.conflicts.length})
                     </h4>
                     <ul className="mt-2.5 space-y-2 text-xs">
                       {result.conflicts.map((conflict) => (
@@ -1951,21 +1904,16 @@ export default function HomePage() {
                           key={conflict.id}
                           className="rounded-lg border border-amber-700/20 bg-surface p-3"
                         >
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-950">
-                              {conflict.severity}
-                            </span>
-                            <span className="font-semibold text-ink">
-                              {conflict.agentId} · {conflict.code}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-ink-secondary">
+                          <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-950">
+                            {AGENT_LABELS[conflict.agentId]?.title ?? "Trip Note"}
+                          </span>
+                          <p className="mt-1.5 text-ink-secondary">
                             {conflict.message}
                           </p>
                           {conflict.resolution && (
                             <p className="mt-1 text-ink-muted">
                               <span className="font-medium text-ink-secondary">
-                                Resolution:
+                                Recommendation:
                               </span>{" "}
                               {conflict.resolution}
                             </p>
@@ -1980,14 +1928,9 @@ export default function HomePage() {
                 <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
                   {staysPayload && (
                     <div className="rounded-xl border border-border-warm bg-ivory/70 p-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h4 className="text-sm font-semibold text-ink">
-                          Stays Options ({staysPayload.options.length})
-                        </h4>
-                        <span className="rounded-md border border-border-strong bg-linen px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
-                          Static catalog data
-                        </span>
-                      </div>
+                      <h4 className="text-sm font-semibold text-ink">
+                        Stays Options ({staysPayload.options.length})
+                      </h4>
                       <p className="mt-1 text-xs text-ink-secondary">
                         {staysPayload.familySplitNote}
                       </p>
@@ -2010,7 +1953,7 @@ export default function HomePage() {
                             </div>
                             <p className="mt-1 text-ink-secondary">
                               Total stay: {formatInr(stay.totalStayCost)} ·{" "}
-                              {stay.amenities.join(", ")}
+                              {stay.amenities.map(formatAmenityLabel).join(", ")}
                             </p>
                           </li>
                         ))}
@@ -2020,14 +1963,9 @@ export default function HomePage() {
 
                   {itineraryPayload && (
                     <div className="rounded-xl border border-border-warm bg-ivory/70 p-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h4 className="text-sm font-semibold text-ink">
-                          Itinerary ({itineraryPayload.days.length} days)
-                        </h4>
-                        <span className="rounded-md border border-border-warm bg-ivory px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                          Mock / simulated data
-                        </span>
-                      </div>
+                      <h4 className="text-sm font-semibold text-ink">
+                        Itinerary ({itineraryPayload.days.length} days)
+                      </h4>
                       <ul className="mt-3 space-y-2.5 text-xs">
                         {itineraryPayload.days.map((day) => (
                           <li
@@ -2050,14 +1988,9 @@ export default function HomePage() {
 
                   {(destinationPayload || culinaryPayload || mobilityPayload) && (
                     <div className="rounded-xl border border-border-warm bg-ivory/70 p-4 lg:col-span-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h4 className="text-sm font-semibold text-ink">
-                          Destination, Culinary &amp; Mobility Outputs
-                        </h4>
-                        <span className="rounded-md border border-border-warm bg-ivory px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                          Mock / simulated data
-                        </span>
-                      </div>
+                      <h4 className="text-sm font-semibold text-ink">
+                        Destination, Dining &amp; Transport
+                      </h4>
                       <div className="mt-3 grid grid-cols-1 gap-3 text-xs md:grid-cols-3">
                         {destinationPayload && (
                           <div className="rounded-lg border border-border-warm bg-surface p-3">
@@ -2076,7 +2009,7 @@ export default function HomePage() {
                         )}
                         {culinaryPayload && (
                           <div className="rounded-lg border border-border-warm bg-surface p-3">
-                            <p className="font-semibold text-ink">Culinary</p>
+                            <p className="font-semibold text-ink">Dining</p>
                             <p className="mt-1 text-ink-secondary">
                               Estimated:{" "}
                               {formatInr(culinaryPayload.estimatedCost)} (
@@ -2091,7 +2024,7 @@ export default function HomePage() {
                         )}
                         {mobilityPayload && (
                           <div className="rounded-lg border border-border-warm bg-surface p-3">
-                            <p className="font-semibold text-ink">Mobility</p>
+                            <p className="font-semibold text-ink">Transport</p>
                             <p className="mt-1 text-ink-secondary">
                               {mobilityPayload.recommendedMode}
                             </p>
@@ -2105,49 +2038,6 @@ export default function HomePage() {
                       </div>
                     </div>
                   )}
-                </div>
-
-                {/* Expandable JSON Agent Handoffs */}
-                <div className="mt-6 border-t border-border-warm pt-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-sm font-semibold text-ink">
-                      Agent JSON Handoffs
-                    </h4>
-                    <p className="text-[11px] text-ink-muted">
-                      Separate Pass 1 / Pass 2 snapshots are not returned by the
-                      API; showing final <code>AgentResponse</code> records.
-                    </p>
-                  </div>
-                  <div className="mt-3 space-y-2">
-                    {result.responses.map((resp) => {
-                      const prov = classifyProvenance(resp.agentId, resp);
-                      return (
-                        <details
-                          key={resp.agentId}
-                          className="rounded-xl border border-border-warm bg-ivory"
-                        >
-                          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-xs font-semibold text-ink">
-                            <span>
-                              {AGENT_LABELS[resp.agentId]?.title ?? resp.agentId}{" "}
-                              <span className="font-normal text-ink-muted">
-                                ({String(resp.status)})
-                              </span>
-                            </span>
-                            <span
-                              className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${provenanceBadgeClass(
-                                prov.tone,
-                              )}`}
-                            >
-                              {prov.label}
-                            </span>
-                          </summary>
-                          <pre className="max-h-72 overflow-auto border-t border-border-warm bg-surface p-4 text-[11px] leading-relaxed text-ink-secondary">
-                            {JSON.stringify(resp, null, 2)}
-                          </pre>
-                        </details>
-                      );
-                    })}
-                  </div>
                 </div>
               </div>
             )}

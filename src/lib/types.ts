@@ -19,6 +19,15 @@ export interface ByokProviderRef {
   model?: string;
 }
 
+export interface AgentExecutionContext {
+  /** Strictly ephemeral in-memory BYOK key — never log, persist, or serialize. */
+  byokKey?: string;
+  byokProvider?: ByokProviderRef;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  allowLiveLlm?: boolean;
+}
+
 export type ConflictSeverity = "info" | "warning" | "blocking";
 
 export interface Conflict {
@@ -35,6 +44,9 @@ export interface AgentProvenance {
   timestamp: string;
   confidence?: number;
   url?: string;
+  mode?: string;
+  durationMs?: number;
+  version?: string;
 }
 
 export interface AgentResponse<T> {
@@ -113,6 +125,35 @@ export interface PlanGenerateResult {
   responses: AgentResponse<unknown>[];
   conflicts: Conflict[];
   reconciledBudget: BudgetPayload;
+}
+
+export type Pass1AgentOverride = (
+  request: TripRequest,
+  context?: AgentExecutionContext
+) => Promise<AgentResponse<unknown>>;
+
+export type ItineraryAgentOverride = (
+  request: TripRequest,
+  pass1Responses: AgentResponse<unknown>[],
+  context?: AgentExecutionContext
+) => Promise<AgentResponse<unknown>>;
+
+export type BudgetAgentOverride = (
+  input: {
+    request: TripRequest;
+    pass1Responses: AgentResponse<unknown>[];
+    currency?: string;
+  },
+  context?: AgentExecutionContext
+) => Promise<AgentResponse<unknown>>;
+
+export interface AgentOverrides {
+  destination?: Pass1AgentOverride;
+  stays?: Pass1AgentOverride;
+  culinary?: Pass1AgentOverride;
+  mobility?: Pass1AgentOverride;
+  itinerary?: ItineraryAgentOverride;
+  budget?: BudgetAgentOverride;
 }
 
 export type SSEEvent =

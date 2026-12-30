@@ -1,6 +1,13 @@
+import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { TripMap } from "@/components/TripMap";
+import type { Coordinates, DestinationLookupResult, KitchenType } from "@/data/types";
+import { computeRouteSummary } from "@/lib/geo/routeService";
+import { getDestinationWeather } from "@/lib/geo/weatherService";
 import { HighlightThumb } from "./HighlightThumb";
+
+export const dynamic = "force-dynamic";
 
 interface DiningSpot {
   name: string;
@@ -23,9 +30,28 @@ interface DestinationDetail {
   stayZones: string[];
   defaultAmenities: string[];
   defaultDietary: string[];
-  familyHighlights: Array<{ title: string; detail: string }>;
+  familyHighlights: Array<{
+    title: string;
+    detail: string;
+    coordinates?: Coordinates;
+  }>;
   vegDining: DiningSpot[];
+  kitchenType?: KitchenType;
+  sourceLabel?: string;
+  coordinates?: Coordinates;
 }
+
+const CURATED_COORDINATES: Record<string, Coordinates> = {
+  tarkarli: { lat: 16.0389, lng: 73.4673 },
+  rishikesh: { lat: 30.0869, lng: 78.2676 },
+  manali: { lat: 32.2432, lng: 77.1892 },
+  coorg: { lat: 12.3375, lng: 75.8069 },
+  ooty: { lat: 11.4102, lng: 76.695 },
+  ladakh: { lat: 34.1526, lng: 77.5771 },
+  kutch: { lat: 23.7337, lng: 69.8597 },
+  alibaug: { lat: 18.6414, lng: 72.8722 },
+  ganpatipule: { lat: 17.1449, lng: 73.2665 },
+};
 
 const DESTINATION_DETAILS: DestinationDetail[] = [
   {
@@ -613,8 +639,102 @@ const DESTINATION_DETAILS: DestinationDetail[] = [
   },
 ];
 
-export function generateStaticParams() {
-  return DESTINATION_DETAILS.map((dest) => ({ slug: dest.slug }));
+async function fetchDestinationFromApi(
+  slug: string
+): Promise<DestinationLookupResult | null> {
+  try {
+    const reqHeaders = await headers();
+    const host =
+      reqHeaders.get("x-forwarded-host") ??
+      reqHeaders.get("host") ??
+      "127.0.0.1:3000";
+    const proto = reqHeaders.get("x-forwarded-proto") ?? "http";
+    const url = `${proto}://${host}/api/destinations/${encodeURIComponent(slug)}?fallback=false`;
+
+    const res = await fetch(url, { cache: "no-store" });
+    if (res.status === 404) {
+      return null;
+    }
+    if (!res.ok) {
+      return null;
+    }
+    return (await res.json()) as DestinationLookupResult;
+  } catch {
+    return null;
+  }
+}
+
+function buildDetailFromApi(
+  lookup: DestinationLookupResult,
+  curated?: DestinationDetail
+): DestinationDetail {
+  const rec = lookup.destination;
+  const apiHighlights =
+    rec.highlights.length > 0
+      ? rec.highlights.map((spot) => ({
+          title: spot.name,
+          detail:
+            spot.description ||
+            `${spot.category} highlight in ${rec.name}.`,
+          ...(spot.coordinates ? { coordinates: spot.coordinates } : {}),
+        }))
+      : curated?.familyHighlights ?? [];
+
+  const apiDining: DiningSpot[] =
+    rec.dining.length > 0
+      ? rec.dining.map((spot) => ({
+          name: spot.name,
+          specialty:
+            spot.kitchenType === "pure-veg"
+              ? "Dedicated Pure-Veg Kitchen"
+              : spot.kitchenType === "mixed-kitchen"
+                ? "Mixed Kitchen (Confirm Veg Prep)"
+                : spot.category,
+          note:
+            spot.description ||
+            (spot.dietaryTags?.length
+              ? `Dietary tags: ${spot.dietaryTags.join(", ")}`
+              : `Dining venue in ${rec.name}.`),
+        }))
+      : curated?.vegDining ?? [];
+
+  return {
+    slug: rec.slug,
+    name: rec.name,
+    state: rec.state || curated?.state || "India",
+    region: rec.region || curated?.region || "Destination",
+    tagline:
+      curated?.tagline ||
+      rec.summary ||
+      `Grounded travel guide for ${rec.name}.`,
+    overview:
+      curated?.overview ??
+      (rec.summary ? [rec.summary] : [`Curated itinerary guide for ${rec.name}.`]),
+    bestSeason: rec.bestTimeToVisit || curated?.bestSeason || "Oct – Mar",
+    recommendedDays: curated?.recommendedDays ?? 3,
+    recommendedGuests: curated?.recommendedGuests ?? 5,
+    budgetEstimatePerPerson:
+      rec.avgDailyCostPerPerson !== undefined
+        ? `${rec.currency ?? "INR"} ${Math.round(rec.avgDailyCostPerPerson * 3).toLocaleString("en-IN")}`
+        : curated?.budgetEstimatePerPerson ?? "₹11,500 – ₹15,500",
+    accessSummary:
+      curated?.accessSummary ||
+      `${rec.region || rec.state || rec.country || "India"} (${rec.coordinates.lat.toFixed(2)}, ${rec.coordinates.lng.toFixed(2)})`,
+    stayZones: curated?.stayZones ?? [`Central ${rec.name}`],
+    defaultAmenities:
+      rec.amenities.length > 0
+        ? rec.amenities
+        : curated?.defaultAmenities ?? ["Beachside", "Swimming Pool"],
+    defaultDietary:
+      rec.dietaryTags.length > 0
+        ? rec.dietaryTags
+        : curated?.defaultDietary ?? ["pure-veg"],
+    familyHighlights: apiHighlights,
+    vegDining: apiDining,
+    kitchenType: rec.kitchenType,
+    sourceLabel: lookup.source,
+    coordinates: rec.coordinates,
+  };
 }
 
 function ArrowRightIcon() {
@@ -642,11 +762,36 @@ export default async function DestinationDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const dest = DESTINATION_DETAILS.find((item) => item.slug === slug);
+  const curated = DESTINATION_DETAILS.find((item) => item.slug === slug);
+  const apiLookup = await fetchDestinationFromApi(slug);
 
-  if (!dest) {
+  if (!apiLookup && !curated) {
     notFound();
   }
+
+  const dest: DestinationDetail = apiLookup
+    ? buildDetailFromApi(apiLookup, curated)
+    : curated!;
+
+  const destCoords = dest.coordinates ?? CURATED_COORDINATES[dest.slug];
+  const [weather, routeSummary] = destCoords
+    ? await Promise.all([
+        getDestinationWeather(destCoords, {
+          days: dest.recommendedDays,
+          region: dest.region || dest.state,
+        }),
+        computeRouteSummary({
+          originName: "Solapur",
+          originCoords: { lat: 17.6599, lng: 75.9064 },
+          destinationName: dest.name,
+          destinationCoords: destCoords,
+          stops: dest.familyHighlights.slice(0, 4).map((h) => ({
+            name: h.title,
+            coordinates: h.coordinates,
+          })),
+        }),
+      ])
+    : [null, null];
 
   const coordinateParams = new URLSearchParams({
     destination: dest.name,
@@ -701,6 +846,19 @@ export default async function DestinationDetailPage({
               <span className="inline-flex items-center rounded-full border border-border-warm bg-linen px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary">
                 {dest.state}
               </span>
+              {dest.kitchenType && (
+                <span
+                  className={
+                    dest.kitchenType === "pure-veg"
+                      ? "inline-flex items-center rounded-full border border-emerald-700/30 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-900"
+                      : "inline-flex items-center rounded-full border border-amber-700/30 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900"
+                  }
+                >
+                  {dest.kitchenType === "pure-veg"
+                    ? "Pure-Veg Kitchen"
+                    : "Mixed Kitchen"}
+                </span>
+              )}
             </div>
 
             <h1 className="mt-3 font-serif text-4xl font-semibold tracking-tight text-ink sm:text-5xl">
@@ -777,7 +935,44 @@ export default async function DestinationDetailPage({
                   </span>
                 ))}
               </div>
+              {weather && (
+                <div className="mt-4 rounded-xl border border-border-warm bg-ivory p-3.5 text-xs">
+                  <p className="font-semibold text-ink">Weather Outlook</p>
+                  <p className="mt-1 leading-relaxed text-ink-secondary">
+                    {weather.advisory}
+                  </p>
+                  {weather.days.length > 0 && (
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {weather.days.slice(0, 3).map((day) => (
+                        <div
+                          key={day.date}
+                          className="rounded-lg border border-border-warm bg-surface px-2.5 py-2"
+                        >
+                          <p className="font-semibold text-ink">{day.date}</p>
+                          <p className="text-[11px] text-ink-secondary">
+                            {Math.round(day.minTempC)}–{Math.round(day.maxTempC)}
+                            °C · {day.conditionLabel}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
+
+            {/* Route & Area Map */}
+            <TripMap
+              origin="Solapur"
+              destination={dest.name}
+              destinationCoordinates={destCoords}
+              distanceKm={routeSummary?.distanceKm ?? null}
+              durationMinutes={routeSummary?.durationMinutes ?? null}
+              stops={dest.familyHighlights.map((h) => ({
+                name: h.title,
+                coordinates: h.coordinates,
+              }))}
+            />
 
             {/* Family Highlights */}
             <section className="tw-surface-card rounded-2xl p-6 sm:p-7">

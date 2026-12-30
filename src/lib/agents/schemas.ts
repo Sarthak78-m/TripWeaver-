@@ -98,6 +98,7 @@ export const DestinationPayloadSchema = z
     highlights: z.array(z.string().min(1)).min(1),
     clusters: z.array(DestinationClusterSchema).min(1),
     suitabilityNote: z.string().min(1),
+    weatherAdvisory: z.string().min(1).optional(),
     confidence: ConfidenceScoreSchema,
   })
   .strict();
@@ -281,6 +282,7 @@ export const ItineraryDaySchema = z
     activities: z.array(z.string().min(1)).min(1),
     blocks: z.array(ItineraryBlockSchema).min(1),
     totalActiveMinutes: z.number().int().nonnegative(),
+    weatherNote: z.string().min(1).optional(),
   })
   .strict();
 
@@ -293,6 +295,7 @@ export const ItineraryPayloadSchema = z
     totalDays: z.number().int().positive(),
     days: z.array(ItineraryDaySchema).min(1),
     summaryNote: z.string().min(1),
+    weatherAdvisory: z.string().min(1).optional(),
     activityDaily: z.number().finite().nonnegative(),
     estimatedCost: z.number().finite().nonnegative(),
     confidence: ConfidenceScoreSchema,
