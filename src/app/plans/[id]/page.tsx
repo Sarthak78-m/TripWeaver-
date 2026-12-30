@@ -1280,7 +1280,7 @@ export default function PlanDetailPage({
           return (
             <div className="mt-6">
               <TripMap
-                origin={mobilityPayload?.origin || req.origin || "Solapur"}
+                origin={mobilityPayload?.origin || req.origin || ""}
                 destination={req.destination}
                 destinationCoordinates={
                   destinationPayload?.coordinates ??

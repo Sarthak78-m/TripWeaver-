@@ -260,7 +260,13 @@ function buildMobilityPlan(
   estimatedCost: number;
 } {
   const { destination } = ctx;
-  const originLabel = request.origin.trim() || "Origin City";
+  const rawOrigin = request.origin.trim();
+  const hasOrigin = rawOrigin.length > 0;
+  const destinationLabel =
+    ctx.fallbackApplied && request.destination.trim()
+      ? request.destination.trim()
+      : destination.name;
+  const originLabel = hasOrigin ? rawOrigin : "Departure Unspecified";
   const vehicleSpec = selectVehicleSpec(Math.max(1, request.guests));
 
   const distanceFromOriginKm = routeSummary.distanceKm;
@@ -275,13 +281,17 @@ function buildMobilityPlan(
   const returnStart = 11 * 60; // 11:00 after standard check-out
   const returnArrival = returnStart + outboundTotalMin;
 
-  const recommendedMode = `${vehicleSpec.modeLabel} (${originLabel} <-> ${destination.name})`;
+  const recommendedMode = hasOrigin
+    ? `${vehicleSpec.modeLabel} (${originLabel} <-> ${destinationLabel})`
+    : `${vehicleSpec.modeLabel} (to ${destinationLabel})`;
 
   const transitWindows: TransitWindow[] = [
     {
       id: "outbound-transfer",
       legType: "outbound",
-      label: `Outbound: ${originLabel} to ${destination.name}`,
+      label: hasOrigin
+        ? `Outbound: ${originLabel} to ${destinationLabel}`
+        : `Arrival Transfer to ${destinationLabel}`,
       departureWindow: `${formatClock(outboundStart)} - ${formatClock(outboundStart + 30)}`,
       arrivalWindow: `${formatClock(outboundArrival)} - ${formatClock(outboundArrival + 30)}`,
       mode: vehicleSpec.modeLabel,
@@ -291,13 +301,13 @@ function buildMobilityPlan(
       totalWindowMinutes: outboundTotalMin,
       notes:
         distanceFromOriginKm === null
-          ? "Estimated default 3h window because origin coordinates were unavailable."
+          ? "Estimated standard arrival transfer window; add your departure city for door-to-door timing."
           : `Includes ${outboundBufferMin}m highway rest, toll, and luggage buffer.`,
     },
     {
       id: "local-loop",
       legType: "local",
-      label: `Local Sightseeing Loop (${destination.name})`,
+      label: `Local Sightseeing Loop (${destinationLabel})`,
       departureWindow: "09:00 - 09:30",
       arrivalWindow: "17:30 - 18:00",
       mode: vehicleSpec.modeLabel,
@@ -310,7 +320,9 @@ function buildMobilityPlan(
     {
       id: "return-transfer",
       legType: "return",
-      label: `Return: ${destination.name} to ${originLabel}`,
+      label: hasOrigin
+        ? `Return: ${destinationLabel} to ${originLabel}`
+        : `Departure Transfer from ${destinationLabel}`,
       departureWindow: `${formatClock(returnStart)} - ${formatClock(returnStart + 30)}`,
       arrivalWindow: `${formatClock(returnArrival)} - ${formatClock(returnArrival + 30)}`,
       mode: vehicleSpec.modeLabel,
@@ -326,7 +338,7 @@ function buildMobilityPlan(
     {
       id: `route-origin-${destination.slug}`,
       from: originLabel,
-      to: destination.name,
+      to: destinationLabel,
       ...(originCoords ? { fromCoordinates: originCoords } : {}),
       toCoordinates: destination.coordinates,
       distanceKm: distanceFromOriginKm,
@@ -338,7 +350,7 @@ function buildMobilityPlan(
       notes:
         outboundDurationMin >= 360
           ? "Long-haul leg; consider an early start and two comfort breaks."
-          : "Direct intercity road transfer with realistic rest buffer.",
+          : "Intercity transfer with realistic rest buffer.",
     },
   ];
 
@@ -415,8 +427,10 @@ export async function runMobilityAgent(
     resolveDestinationContext(request.destination),
     resolveOriginCoordinates(request.origin, runtime?.signal),
   ]);
+  const rawOrigin = request.origin.trim();
+  const hasOrigin = rawOrigin.length > 0;
   const routeSummary = await computeRouteSummary({
-    originName: request.origin.trim() || "Solapur",
+    originName: rawOrigin,
     originCoords,
     destinationName: ctx.destination.name,
     destinationCoords: ctx.destination.coordinates,
@@ -428,9 +442,13 @@ export async function runMobilityAgent(
   });
   const plan = buildMobilityPlan(ctx, request, originCoords, routeSummary);
   const requestedMode = normalizeRequestedTransportMode(request.transportMode);
+  const destinationLabel =
+    ctx.fallbackApplied && request.destination.trim()
+      ? request.destination.trim()
+      : ctx.destination.name;
   const fareResult = await fetchLiveMultiModeTransit({
-    origin: request.origin.trim() || "Solapur",
-    destination: ctx.destination.name,
+    origin: rawOrigin,
+    destination: destinationLabel,
     distanceKm: plan.distanceFromOriginKm,
     driveMinutes: plan.transitWindows[0]?.durationMinutes ?? 225,
     guests: request.guests,
@@ -447,7 +465,9 @@ export async function runMobilityAgent(
   const effectiveDailyTransitCost = Math.round(
     effectiveTransitCost / Math.max(1, request.days)
   );
-  const recommendedModeText = `${selectedTransit.label} (${request.origin.trim() || "Origin City"} <-> ${ctx.destination.name})`;
+  const recommendedModeText = hasOrigin
+    ? `${selectedTransit.label} (${rawOrigin} <-> ${destinationLabel})`
+    : `${selectedTransit.label} (to ${destinationLabel})`;
   const adjustedTransitWindows = plan.transitWindows.map((win) =>
     win.legType === "outbound"
       ? {
@@ -524,8 +544,8 @@ export async function runMobilityAgent(
   });
 
   const payload = MobilityPayloadSchema.parse({
-    origin: request.origin.trim() || "Origin City",
-    destination: ctx.destination.name,
+    origin: rawOrigin,
+    destination: destinationLabel,
     slug: ctx.destination.slug,
     source: ctx.source,
     destinationCoordinates: ctx.destination.coordinates,
@@ -544,7 +564,7 @@ export async function runMobilityAgent(
   });
 
   const conflicts: Conflict[] = [];
-  if (plan.originCoordinates === null) {
+  if (hasOrigin && plan.originCoordinates === null) {
     conflicts.push({
       id: "mobility-origin-coords-unknown",
       agentId: "mobility",
@@ -560,7 +580,7 @@ export async function runMobilityAgent(
   const isRoadTransfer =
     fareResult.selectedOption.mode === "bus" ||
     fareResult.selectedOption.mode === "car";
-  if (isRoadTransfer && outbound && outbound.durationMinutes > 360) {
+  if (hasOrigin && isRoadTransfer && outbound && outbound.durationMinutes > 360) {
     conflicts.push({
       id: "mobility-long-transfer",
       agentId: "mobility",
@@ -621,7 +641,7 @@ export async function runMobilityAgent(
     agentId: "mobility",
     status: hasWarning ? "conflict" : "success",
     constraintsApplied: [
-      `origin:${payload.origin}`,
+      `origin:${payload.origin || "unspecified"}`,
       `destination:${ctx.destination.slug}`,
       `guests:${request.guests}`,
       `vehicles:${payload.vehicleCount}`,

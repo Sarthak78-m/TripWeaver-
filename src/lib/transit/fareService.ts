@@ -240,9 +240,9 @@ function buildBusOption(
   return {
     mode: "bus",
     label: preferPrivateTravels ? "Private Travels / AC Sleeper" : "Bus / Private Travels",
-    operatorOrService: preferPrivateTravels
+    operatorOrService: origin
       ? `${origin}–${destination} AC Sleeper Travels`
-      : "AC Seater / Sleeper Intercity Coach",
+      : `AC Sleeper / Intercity Travels to ${destination}`,
     serviceClass: "2+1 AC Sleeper / Semi-Sleeper",
     directAvailable: true,
     departureWindow: "21:30 - 22:00",
@@ -283,7 +283,9 @@ function buildTrainOption(
   return {
     mode: "train",
     label: "Train (3A / Chair Car)",
-    operatorOrService: `${origin} → ${hub.railStation}`,
+    operatorOrService: origin
+      ? `${origin} → ${hub.railStation}`
+      : `Express Rail → ${hub.railStation}`,
     serviceClass: distanceKm > 320 ? "AC 3-Tier (3A)" : "AC Chair Car / Express",
     directAvailable: hub.hasDirectRail,
     ...(!hub.hasDirectRail
@@ -335,7 +337,9 @@ function buildFlightOption(
   return {
     mode: "flight",
     label: "Flight + Hub Transfer",
-    operatorOrService: `${origin} Airport → ${hub.airportName}`,
+    operatorOrService: origin
+      ? `${origin} Airport → ${hub.airportName}`
+      : `Flight → ${hub.airportName}`,
     serviceClass: "Economy Cabin + Private Airport Cab",
     directAvailable: hub.hasDirectAirport,
     ...(!hub.hasDirectAirport
@@ -378,7 +382,9 @@ function buildCarOption(
   return {
     mode: "car",
     label: guests <= 4 ? "Private AC Sedan" : `${vehicles}x 7-Seater MPV / SUV`,
-    operatorOrService: `${origin} ↔ ${destination} Chauffeur Cab`,
+    operatorOrService: origin
+      ? `${origin} ↔ ${destination} Chauffeur Cab`
+      : `${destination} Chauffeur Cab`,
     serviceClass: guests <= 4 ? "AC Sedan" : "7-Seater MPV / SUV",
     directAvailable: true,
     departureWindow: "06:30 - 07:00",

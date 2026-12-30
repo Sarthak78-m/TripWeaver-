@@ -150,7 +150,7 @@ export async function computeRouteSummary(
         "X-Goog-FieldMask": ROUTES_FIELD_MASK,
       },
       body: JSON.stringify({
-        origin: toWaypointPayload(cleanOrigin || "Solapur", input.originCoords),
+        origin: toWaypointPayload(cleanOrigin, input.originCoords),
         destination: toWaypointPayload(
           input.destinationName,
           input.destinationCoords

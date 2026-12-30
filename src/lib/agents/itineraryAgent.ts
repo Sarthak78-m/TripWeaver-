@@ -225,10 +225,16 @@ function buildScheduleAndConflicts(
         ? parseClockMinutes(outbound.departureWindow.split("-")[0].trim())
         : 6 * 60 + 30;
 
+      const hasOrigin = request.origin.trim().length > 0;
+      const originLabel = request.origin.trim();
       const leg1 = makeBlock(startOutbound, transitDuration, 30, {
         type: "transit",
-        title: `Depart ${request.origin} via ${transportMode}`,
-        location: `${request.origin} -> ${destinationName}`,
+        title: hasOrigin
+          ? `Depart ${originLabel} via ${transportMode}`
+          : `Arrival transfer via ${transportMode}`,
+        location: hasOrigin
+          ? `${originLabel} -> ${destinationName}`
+          : destinationName,
         notes: outbound?.notes ?? "Includes highway rest and luggage buffer.",
       });
       blocks.push(leg1.block);
@@ -300,17 +306,31 @@ function buildScheduleAndConflicts(
         blocks.push(meal.block);
         activities.push(`Lunch at ${mealMeta.name} (${mealMeta.kitchenType}).`);
 
+        const hasOrigin = request.origin.trim().length > 0;
+        const originLabel = request.origin.trim();
         const retDur = returnLeg?.totalWindowMinutes ?? 210;
         const ret = makeBlock(meal.nextStart, retDur, 0, {
           type: "transit",
-          title: `Return transfer to ${request.origin}`,
-          location: `${destinationName} -> ${request.origin}`,
+          title: hasOrigin
+            ? `Return transfer to ${originLabel}`
+            : `Departure transfer from ${destinationName}`,
+          location: hasOrigin
+            ? `${destinationName} -> ${originLabel}`
+            : destinationName,
         });
         blocks.push(ret.block);
-        activities.push(`Return transit to ${request.origin}.`);
+        activities.push(
+          hasOrigin
+            ? `Return transit to ${originLabel}.`
+            : `Departure transfer from ${destinationName}.`
+        );
       }
     } else if (dayNum === totalDays) {
-      title = `Morning Leisure & Return to ${request.origin}`;
+      const hasOrigin = request.origin.trim().length > 0;
+      const originLabel = request.origin.trim();
+      title = hasOrigin
+        ? `Morning Leisure & Return to ${originLabel}`
+        : `Morning Leisure & Departure from ${destinationName}`;
       const breakfast = makeBlock(8 * 60, 60, 30, {
         type: "meal",
         title: `Breakfast at ${mealMeta.name}`,
@@ -341,14 +361,24 @@ function buildScheduleAndConflicts(
         });
       }
 
+      const hasOriginEnd = request.origin.trim().length > 0;
+      const originLabelEnd = request.origin.trim();
       const ret = makeBlock(checkOut.nextStart, retDur, 0, {
         type: "transit",
-        title: `Return transfer to ${request.origin}`,
-        location: `${destinationName} -> ${request.origin}`,
+        title: hasOriginEnd
+          ? `Return transfer to ${originLabelEnd}`
+          : `Departure transfer from ${destinationName}`,
+        location: hasOriginEnd
+          ? `${destinationName} -> ${originLabelEnd}`
+          : destinationName,
         notes: returnLeg?.notes ?? "Includes highway comfort stop.",
       });
       blocks.push(ret.block);
-      activities.push(`Return transfer to ${request.origin}.`);
+      activities.push(
+        hasOriginEnd
+          ? `Return transfer to ${originLabelEnd}.`
+          : `Departure transfer from ${destinationName}.`
+      );
     } else {
       const cluster =
         clusters.length > 0

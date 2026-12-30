@@ -73,7 +73,7 @@ function buildGoogleMapsEmbedUrl(
 }
 
 export function TripMap({
-  origin = "Solapur",
+  origin = "",
   destination,
   destinationCoordinates,
   distanceKm,
@@ -120,8 +120,8 @@ export function TripMap({
           <h2 className="font-serif text-2xl font-semibold text-ink">{title}</h2>
           <p className="mt-0.5 text-xs text-ink-secondary">
             {origin ? `${origin} → ${destination}` : destination}
-            {typeof distanceKm === "number" ? ` · ${distanceKm} km` : ""}
-            {typeof durationMinutes === "number"
+            {origin && typeof distanceKm === "number" ? ` · ${distanceKm} km` : ""}
+            {origin && typeof durationMinutes === "number"
               ? ` · Est. ${formatDuration(durationMinutes)} drive`
               : ""}
           </p>
@@ -133,7 +133,7 @@ export function TripMap({
           rel="noopener noreferrer"
           className="inline-flex shrink-0 items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:bg-linen"
         >
-          Open Directions ↗
+          {origin ? "Open Directions ↗" : "Open Map ↗"}
         </a>
       </div>
 

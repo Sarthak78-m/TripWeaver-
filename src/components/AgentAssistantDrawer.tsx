@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type {
+  AssistantHoldDraft,
+  AssistantSuggestedOption,
+} from "@/app/api/assistant/chat/route";
 import type { DestinationListResult, KitchenType } from "@/data/types";
 import type {
   BudgetTierId,
@@ -36,7 +40,7 @@ interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   summaryMeta?: string;
-  suggestedDestinations?: string[];
+  suggestedOptions?: AssistantSuggestedOption[];
 }
 
 interface ConfirmedHoldReceipt {
@@ -180,35 +184,20 @@ const MONTH_NAMES = [
   "december",
 ] as const;
 
-const MONTH_INDEX: Record<string, number> = {
-  jan: 0,
-  january: 0,
-  feb: 1,
-  february: 1,
-  mar: 2,
-  march: 2,
-  apr: 3,
-  april: 3,
-  may: 4,
-  jun: 5,
-  june: 5,
-  jul: 6,
-  july: 6,
-  aug: 7,
-  august: 7,
-  sep: 8,
-  sept: 8,
-  september: 8,
-  oct: 9,
-  october: 9,
-  nov: 10,
-  november: 10,
-  dec: 11,
-  december: 11,
-};
-
 const NON_LOCATION_WORDS = new Set<string>([
-  ...Object.keys(MONTH_INDEX),
+  ...MONTH_NAMES,
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "sept",
+  "oct",
+  "nov",
+  "dec",
   "today",
   "tomorrow",
   "tonight",
@@ -240,125 +229,12 @@ const NON_LOCATION_WORDS = new Set<string>([
   "destination",
 ]);
 
-interface SeasonalGuideEntry {
-  name: string;
-  seasonLabel: string;
-  bestMonths: number[]; // 0-indexed (0 = Jan .. 11 = Dec)
-  tags: string[];
-  blurb: string;
-}
-
-const SEASONAL_GUIDES: SeasonalGuideEntry[] = [
-  {
-    name: "Manali",
-    seasonLabel: "Mar–Jun, Oct–Nov",
-    bestMonths: [2, 3, 4, 5, 9, 10],
-    tags: ["hills", "mountain", "pool", "pure-veg", "summer", "family"],
-    blurb: "crisp pine-valley weather & cedar temples",
-  },
-  {
-    name: "Ooty",
-    seasonLabel: "Oct–Jun",
-    bestMonths: [0, 1, 2, 3, 4, 5, 9, 10, 11],
-    tags: ["hills", "mountain", "pool", "pure-veg", "summer", "family"],
-    blurb: "cool Nilgiri tea slopes & heritage toy train",
-  },
-  {
-    name: "Rishikesh",
-    seasonLabel: "Sep–Nov, Feb–Apr",
-    bestMonths: [1, 2, 3, 8, 9, 10],
-    tags: ["river", "pure-veg", "jain", "wellness", "family"],
-    blurb: "strictly pure-veg riverfront & pleasant spring evenings",
-  },
-  {
-    name: "Ladakh",
-    seasonLabel: "May–Sep",
-    bestMonths: [4, 5, 6, 7, 8],
-    tags: ["hills", "mountain", "summer", "pure-veg"],
-    blurb: "high-altitude monasteries & alpine lakes opening from May",
-  },
-  {
-    name: "Tarkarli",
-    seasonLabel: "Oct–Mar",
-    bestMonths: [0, 1, 2, 9, 10, 11],
-    tags: ["beachside", "coast", "pool", "pure-veg", "jain", "family"],
-    blurb: "calm Konkan waters, pure-veg dining & Sindhudurg fort ferries",
-  },
-  {
-    name: "Coorg",
-    seasonLabel: "Oct–Mar",
-    bestMonths: [0, 1, 2, 9, 10, 11],
-    tags: ["hills", "forest", "pool", "veg", "family"],
-    blurb: "shaded coffee estates & gentle Western Ghats walks",
-  },
-  {
-    name: "Kutch",
-    seasonLabel: "Nov–Feb",
-    bestMonths: [0, 1, 10, 11],
-    tags: ["desert", "pure-veg", "jain", "pool"],
-    blurb: "Great Rann salt flats & abundant pure-veg/Jain Kutchi dining",
-  },
-  {
-    name: "Alibaug",
-    seasonLabel: "Oct–Mar",
-    bestMonths: [0, 1, 2, 9, 10, 11],
-    tags: ["beachside", "coast", "pool", "veg", "family"],
-    blurb: "easy driveable villas & palm-fringed coves",
-  },
-  {
-    name: "Ganpatipule",
-    seasonLabel: "Oct–Mar",
-    bestMonths: [0, 1, 2, 9, 10, 11],
-    tags: ["beachside", "coast", "pool", "pure-veg", "jain", "family"],
-    blurb: "golden Konkan shoreline & pure-veg temple-town hospitality",
-  },
-];
-
-function extractTargetMonths(lowerPrompt: string): number[] {
-  const monthSet = new Set<number>();
-  const rangeRegex =
-    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(?:to|-|through|until)\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gi;
-  let match: RegExpExecArray | null;
-  while ((match = rangeRegex.exec(lowerPrompt)) !== null) {
-    const start = MONTH_INDEX[match[1].toLowerCase()];
-    const end = MONTH_INDEX[match[2].toLowerCase()];
-    if (start !== undefined && end !== undefined) {
-      let cur = start;
-      for (let i = 0; i < 12; i++) {
-        monthSet.add(cur);
-        if (cur === end) break;
-        cur = (cur + 1) % 12;
-      }
-    }
-  }
-
-  for (const [token, idx] of Object.entries(MONTH_INDEX)) {
-    if (new RegExp(`\\b${token}\\b`, "i").test(lowerPrompt)) {
-      monthSet.add(idx);
-    }
-  }
-  return Array.from(monthSet).sort((a, b) => a - b);
-}
-
 function isCleanLocationCandidate(candidate: string | undefined): boolean {
   if (!candidate) return false;
   const cleaned = candidate.trim().toLowerCase();
   if (!cleaned || cleaned.length < 2) return false;
   const words = cleaned.split(/\s+/);
   return !words.some((w) => NON_LOCATION_WORDS.has(w));
-}
-
-function isGreetingOrSmallTalk(rawPrompt: string): boolean {
-  const cleaned = rawPrompt
-    .trim()
-    .toLowerCase()
-    .replace(/[!?.~,]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleaned) return false;
-  return /^(?:hi+|hii+|hey+|heyy+|hello+|hola|namaste|yo|sup|greetings|good\s+(?:morning|afternoon|evening)|how\s+are\s+you(?:\s+doing)?|what'?s\s+up|thanks(?:\s+a\s+lot)?|thank\s+you(?:\s+so\s+much)?|thx|ok(?:ay)?|cool|nice|great|awesome|got\s+it|bye|goodbye)(?:\s+(?:tripweaver|assistant|there|friend|ai|bot))?$/.test(
-    cleaned
-  );
 }
 
 function detectChatTransportMode(
@@ -399,134 +275,6 @@ function detectChatBudgetTier(lower: string): BudgetTierId | undefined {
   return undefined;
 }
 
-function hasExplicitPlanningIntent(
-  rawPrompt: string,
-  constraints: ParsedConstraints
-): boolean {
-  if (constraints.destinationExplicit || constraints.originExplicit) {
-    return true;
-  }
-  const lower = rawPrompt.toLowerCase();
-  const hasDuration =
-    /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*[-\s]?\s*(?:days?|nights?|d|n)\b/.test(
-      lower
-    );
-  const hasGuests =
-    /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:guests?|people|persons|pax|travelers?|travellers?|adults?|members?)\b/.test(
-      lower
-    ) ||
-    /\b(?:family|group|party)\s+of\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\b/.test(
-      lower
-    );
-  const hasBudget =
-    constraints.budgetCap !== undefined ||
-    constraints.budgetTier !== undefined ||
-    /(?:under|budget|cap|max|within|₹|rs\.?|inr)\s*\d/i.test(lower);
-  const hasDietaryOrAmenity =
-    /\b(?:pure[\s-]?veg(?:etarian)?|veg(?:etarian)?|jain|vegan|beach(?:side|front)?|(?:swimming\s+)?pool|air[\s-]?condition(?:ed|ing)?|wi-?fi|parking)\b/.test(
-      lower
-    );
-  const hasTransport = constraints.transportMode !== undefined;
-  const hasActionKeyword = /\b(?:plan|book|hold|reserve|itinerary)\b/.test(
-    lower
-  );
-
-  return (
-    hasDuration ||
-    hasGuests ||
-    hasBudget ||
-    hasDietaryOrAmenity ||
-    hasTransport ||
-    hasActionKeyword
-  );
-}
-
-function buildGeneralReply(
-  rawPrompt: string,
-  routeDestination?: string
-): string {
-  const lower = rawPrompt.toLowerCase();
-  if (/\b(key|api|byok|provider|model|privacy)\b/.test(lower)) {
-    return "You can optionally use your own OpenAI, Gemini, OpenRouter, Groq, or custom API key via the API Key button above — it stays only in memory for this tab. Share your destination, days, guests, and preferences whenever you're ready to plan.";
-  }
-  if (/\b(room|split|occupancy|hold|cancel|check[\s-]?in)\b/.test(lower)) {
-    return "Room holds group up to 4 guests per room and calculate multi-room splits automatically. Tell me your destination, days, guest count, and dining or stay preferences to check availability and prepare a hold.";
-  }
-  if (routeDestination) {
-    return `I can help check stays, dining, and budget options for ${routeDestination}. Let me know how many guests are traveling, how many days, and any dietary or amenity preferences (such as pure-veg or pool).`;
-  }
-  return "Share where you'd like to travel, how many days and guests, plus any budget or dietary preferences (like pure-veg, beachside, or pool), and I'll prepare stay and dining options.";
-}
-
-function isRecommendationPrompt(
-  lowerPrompt: string,
-  destinationExplicit: boolean
-): boolean {
-  if (destinationExplicit) return false;
-  return (
-    /\b(suggest|recommend|best\s+(?:spot|spots|place|places|destination|destinations|time)|where\s+(?:to|should|can)|which\s+(?:spot|place|destination)|ideas|options)\b/.test(
-      lowerPrompt
-    ) || extractTargetMonths(lowerPrompt).length > 0
-  );
-}
-
-function buildSeasonalRecommendations(
-  lowerPrompt: string,
-  constraints: ParsedConstraints
-): { text: string; suggestions: string[]; summaryMeta?: string } {
-  const months = extractTargetMonths(lowerPrompt);
-  const wantsBeach = /\b(beach|coast|sea|ocean|island)\b/.test(lowerPrompt);
-  const wantsHills = /\b(hill|mountain|cool|snow|valley|summer)\b/.test(
-    lowerPrompt
-  );
-  const wantsPureVeg = constraints.dietary.includes("pure-veg");
-
-  const scored = SEASONAL_GUIDES.map((entry) => {
-    let score = 0;
-    const monthHits =
-      months.length > 0
-        ? months.filter((m) => entry.bestMonths.includes(m)).length
-        : 0;
-    if (months.length > 0 && monthHits === 0) {
-      return { entry, score: -10 };
-    }
-    score += monthHits * 10;
-    if (wantsBeach && entry.tags.includes("beachside")) score += 8;
-    if (wantsHills && entry.tags.includes("hills")) score += 8;
-    if (wantsPureVeg && entry.tags.includes("pure-veg")) score += 6;
-    if (constraints.amenities.includes("pool") && entry.tags.includes("pool")) {
-      score += 4;
-    }
-    return { entry, score };
-  })
-    .filter((item) => item.score >= 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 4);
-
-  const picks =
-    scored.length > 0 ? scored.map((s) => s.entry) : SEASONAL_GUIDES.slice(0, 4);
-  const monthLabel =
-    months.length > 0
-      ? months
-          .map((idx) => {
-            const name = MONTH_NAMES[idx];
-            return name.charAt(0).toUpperCase() + name.slice(1, 3);
-          })
-          .join(", ")
-      : "your trip";
-
-  const lines = picks.map(
-    (p) => `${p.name} (${p.seasonLabel}: ${p.blurb})`
-  );
-
-  return {
-    text: `Great picks for ${monthLabel}: ${lines.join("; ")}. Choose a destination below to build a room-split, dining, and budget hold:`,
-    suggestions: picks.map((p) => p.name),
-    summaryMeta:
-      months.length > 0 ? `Season: ${monthLabel}` : undefined,
-  };
-}
-
 export function parseTravelConstraints(
   rawPrompt: string,
   defaultDestination?: string
@@ -545,7 +293,7 @@ export function parseTravelConstraints(
   );
   const rawOrigin = fromMatch?.[1]?.trim();
   const originExplicit = isCleanLocationCandidate(rawOrigin);
-  const origin = originExplicit ? rawOrigin! : "Solapur";
+  const origin = originExplicit ? rawOrigin! : "";
 
   const toMatch = strippedForLocations.match(
     /\bto\s+([A-Za-z][A-Za-z\s]{1,28}?)(?=\s+(?:from|for|with|on|in|under|budget|,|\.)|$)/i
@@ -687,6 +435,7 @@ export function AgentAssistantDrawer() {
   ]);
   const [parsed, setParsed] = useState<ParsedConstraints | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingPhase, setLoadingPhase] = useState<"chat" | "draft">("chat");
   const [error, setError] = useState<string | null>(null);
 
   // Ephemeral BYOK state — held strictly in component memory for this tab only.
@@ -746,61 +495,6 @@ export function AgentAssistantDrawer() {
   const activeStay =
     stayOptions.find((s) => s.id === selectedStayId) ?? stayOptions[0];
 
-  async function maybeGetDirectByokSummary(
-    userPrompt: string,
-    constraints: ParsedConstraints,
-    generated: PlanGenerateResult
-  ): Promise<string | null> {
-    const trimmedKey = byokKey.trim();
-    if (!trimmedKey || byokProvider !== "custom") return null;
-    const directUrl = resolveCorsDirectUrl(byokProvider, customBaseUrl);
-    if (!directUrl) return null;
-
-    try {
-      const res = await fetch(directUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${trimmedKey}`,
-        },
-        body: JSON.stringify({
-          model: byokModel.trim() || "gpt-4o-mini",
-          temperature: 0.3,
-          messages: [
-            {
-              role: "system",
-              content:
-                "You are TripWeaver's concise travel concierge. Summarize the grounded stay, room split, dining, and budget in 2-3 friendly sentences without mentioning internal codes or technical details.",
-            },
-            {
-              role: "user",
-              content: JSON.stringify({
-                request: userPrompt,
-                destination: constraints.destination,
-                days: constraints.days,
-                guests: constraints.guests,
-                roomsNeeded:
-                  (
-                    generated.responses.find((r) => r.agentId === "stays")
-                      ?.payload as StaysPayload | undefined
-                  )?.roomsNeeded ?? 1,
-                totalBudget: generated.reconciledBudget.total,
-                currency: generated.reconciledBudget.currency,
-              }),
-            },
-          ],
-        }),
-      });
-      if (!res.ok) return null;
-      const body = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      return body.choices?.[0]?.message?.content?.trim() || null;
-    } catch {
-      return null;
-    }
-  }
-
   async function executeDraft(
     userPrompt: string,
     constraints: ParsedConstraints,
@@ -813,6 +507,7 @@ export function AgentAssistantDrawer() {
       return;
     }
 
+    setLoadingPhase("draft");
     setLoading(true);
     setError(null);
     setValidationError(null);
@@ -888,30 +583,26 @@ export function AgentAssistantDrawer() {
       setHoldGuests(String(constraints.guests));
       setDietaryNotes(constraints.dietary.map(formatConstraintTag).join(", "));
 
-      const customSummary = await maybeGetDirectByokSummary(
-        userPrompt,
-        constraints,
-        generated
-      );
       const generatedMobility = generated.responses.find(
         (r) => r.agentId === "mobility"
       )?.payload as
         | { recommendedMode?: string; transitOptions?: TransitFareOption[] }
         | undefined;
       const tierCount = generated.reconciledBudget.tierOptions?.length ?? 0;
-      const replyText =
-        customSummary ||
-        `I found options for ${constraints.origin} → ${constraints.destination} (${constraints.days}d/${constraints.nights}n, ${constraints.guests} guests). ${
-          topStay ? `Top match: ${topStay.name}. ` : ""
-        }${generatedMobility?.recommendedMode ? `Transit: ${generatedMobility.recommendedMode}. ` : ""}${generatedStays?.familySplitNote ?? ""} Estimated total: ${formatInr(
-          generated.reconciledBudget.total,
-          generated.reconciledBudget.currency
-        )}${tierCount > 0 ? ` (${tierCount} budget tiers available below)` : ""}. Review and confirm your hold below.`;
+      const routeTitle = constraints.origin
+        ? `${constraints.origin} → ${constraints.destination}`
+        : constraints.destination;
+      const replyText = `Hold draft ready for ${routeTitle} (${constraints.days}d/${constraints.nights}n, ${constraints.guests} guests). ${
+        topStay ? `Top match: ${topStay.name}. ` : ""
+      }${generatedMobility?.recommendedMode ? `Transit: ${generatedMobility.recommendedMode}. ` : ""}${generatedStays?.familySplitNote ?? ""} Estimated total: ${formatInr(
+        generated.reconciledBudget.total,
+        generated.reconciledBudget.currency
+      )}${tierCount > 0 ? ` (${tierCount} budget tiers available below)` : ""}. Review and confirm your hold below.`;
 
       setMessages((prev) => [
         ...prev,
         {
-          id: `assistant-${Date.now()}`,
+          id: `assistant-hold-${Date.now()}`,
           role: "assistant",
           text: replyText,
           summaryMeta: `Preferences: ${constraints.dietary.map(formatConstraintTag).join(", ")}${
@@ -932,9 +623,54 @@ export function AgentAssistantDrawer() {
     }
   }
 
+  function mergeHoldDraft(
+    userPrompt: string,
+    draft: AssistantHoldDraft
+  ): ParsedConstraints {
+    const base = parseTravelConstraints(userPrompt, draft.destination);
+    const days = Math.max(1, Math.min(30, draft.days ?? base.days));
+    const guests = Math.max(1, Math.min(50, draft.guests ?? base.guests));
+    return {
+      ...base,
+      origin: draft.origin?.trim() || base.origin,
+      originExplicit: Boolean(draft.origin?.trim()) || base.originExplicit,
+      destination: draft.destination.trim(),
+      destinationExplicit: true,
+      days,
+      nights: Math.max(0, days - 1),
+      guests,
+      ...(draft.budgetCap !== undefined
+        ? { budgetCap: draft.budgetCap }
+        : base.budgetCap !== undefined
+          ? { budgetCap: base.budgetCap }
+          : {}),
+      ...(draft.budgetTier
+        ? { budgetTier: draft.budgetTier }
+        : base.budgetTier
+          ? { budgetTier: base.budgetTier }
+          : {}),
+      ...(draft.transportMode
+        ? { transportMode: draft.transportMode }
+        : base.transportMode
+          ? { transportMode: base.transportMode }
+          : {}),
+      dietary:
+        draft.dietary && draft.dietary.length > 0
+          ? draft.dietary
+          : base.dietary,
+      amenities:
+        draft.amenities && draft.amenities.length > 0
+          ? draft.amenities
+          : base.amenities,
+    };
+  }
+
   async function handleChatSubmit(event: FormEvent) {
     event.preventDefault();
-    if (!byokKey.trim()) {
+    if (loading) return;
+
+    const ephemeralKey = byokKey.trim();
+    if (!ephemeralKey) {
       setShowKeySetup(true);
       setError("Add your API key to start chatting.");
       return;
@@ -947,105 +683,122 @@ export function AgentAssistantDrawer() {
     }
 
     setError(null);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `user-${Date.now()}`,
-        role: "user",
-        text,
-      },
-    ]);
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: "user",
+      text,
+    };
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
     setPrompt("");
+    setLoadingPhase("chat");
+    setLoading(true);
 
-    if (isGreetingOrSmallTalk(text)) {
+    try {
+      const chatRes = await fetch("/api/assistant/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-byok-key": ephemeralKey,
+        },
+        cache: "no-store",
+        body: JSON.stringify({
+          provider: byokProvider,
+          ...(byokModel.trim() ? { model: byokModel.trim() } : {}),
+          ...(byokProvider === "custom" && customBaseUrl.trim()
+            ? { customBaseUrl: customBaseUrl.trim() }
+            : {}),
+          messages: nextHistory
+            .filter((m) => m.id !== "welcome")
+            .slice(-16)
+            .map((m) => ({
+              role: m.role,
+              content: m.text,
+            })),
+          context: {
+            pathname,
+            ...(routeDestination
+              ? { currentDestination: routeDestination }
+              : {}),
+          },
+        }),
+      });
+
+      const chatBody = (await chatRes.json()) as {
+        reply?: string;
+        options?: AssistantSuggestedOption[];
+        shouldBuildHold?: boolean;
+        holdDraft?: AssistantHoldDraft;
+        error?: string;
+      };
+
+      if (!chatRes.ok || !chatBody.reply) {
+        if (chatRes.status === 401) {
+          setShowKeySetup(true);
+        }
+        setError(
+          chatBody.error ||
+            "Could not get a response from your model provider. Check your key and try again."
+        );
+        return;
+      }
+
+      const aiOptions = Array.isArray(chatBody.options) ? chatBody.options : [];
       setMessages((prev) => [
         ...prev,
         {
           id: `assistant-${Date.now()}`,
           role: "assistant",
-          text: routeDestination
-            ? `Hi! Ready to help plan ${routeDestination}. Where are you traveling from, how many guests and days, and do you have any dining or stay preferences?`
-            : "Hi! Where would you like to travel, how many guests are joining, and what dining or stay preferences should I keep in mind?",
+          text: chatBody.reply!,
+          ...(aiOptions.length > 0 ? { suggestedOptions: aiOptions } : {}),
         },
       ]);
-      return;
-    }
 
-    const constraints = parseTravelConstraints(text, routeDestination);
-
-    if (
-      isRecommendationPrompt(
-        text.toLowerCase(),
-        constraints.destinationExplicit
-      )
-    ) {
-      setParsed(constraints);
-      const rec = buildSeasonalRecommendations(
-        text.toLowerCase(),
-        constraints
+      if (chatBody.shouldBuildHold && chatBody.holdDraft?.destination) {
+        const merged = mergeHoldDraft(text, chatBody.holdDraft);
+        setParsed(merged);
+        await executeDraft(text, merged, false);
+      } else {
+        setPlanResult(null);
+        setConfirmedHold(null);
+        setMatchedKitchen(null);
+      }
+    } catch {
+      setError(
+        "Unable to reach your model provider right now. Check your network or API key."
       );
-      setPlanResult(null);
-      setConfirmedHold(null);
-      setMatchedKitchen(null);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `assistant-${Date.now()}`,
-          role: "assistant",
-          text: rec.text,
-          summaryMeta: rec.summaryMeta,
-          suggestedDestinations: rec.suggestions,
-        },
-      ]);
-      return;
+    } finally {
+      setLoading(false);
     }
-
-    if (!hasExplicitPlanningIntent(text, constraints)) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `assistant-${Date.now()}`,
-          role: "assistant",
-          text: buildGeneralReply(text, routeDestination),
-        },
-      ]);
-      return;
-    }
-
-    setParsed(constraints);
-    await executeDraft(text, constraints, false);
   }
 
-  async function handlePickSuggestedDestination(destName: string) {
+  async function handleBuildOptionHold(option: AssistantSuggestedOption) {
     if (loading) return;
     if (!byokKey.trim()) {
       setShowKeySetup(true);
       setError("Add your API key to start chatting.");
       return;
     }
-    const base = parsed ?? parseTravelConstraints("", destName);
-    const nextConstraints: ParsedConstraints = {
-      ...base,
-      destination: destName,
-      destinationExplicit: true,
-    };
-    const syntheticPrompt = `Plan a ${nextConstraints.days}-day trip from ${nextConstraints.origin} to ${destName} for ${nextConstraints.guests} guests`;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `user-${Date.now()}`,
-        role: "user",
-        text: syntheticPrompt,
-      },
-    ]);
-    setParsed(nextConstraints);
-    await executeDraft(syntheticPrompt, nextConstraints, false);
+
+    const latestUserPrompt =
+      [...messages].reverse().find((m) => m.role === "user")?.text ?? "";
+    const constraints = mergeHoldDraft(latestUserPrompt, {
+      destination: option.destination,
+      days: option.suggestedDays,
+      guests: option.suggestedGuests,
+      ...(option.suggestedTransportMode
+        ? { transportMode: option.suggestedTransportMode }
+        : {}),
+    });
+    const syntheticPrompt = `Check stays, dining, and build a hold for ${constraints.destination} (${constraints.days} days, ${constraints.guests} guests)`;
+    setParsed(constraints);
+    await executeDraft(syntheticPrompt, constraints, false);
   }
 
   function handleSamplePrompt() {
     const dest = routeDestination ?? "Tarkarli";
     setPrompt(
-      `Plan a relaxed 3-day trip from Solapur to ${dest} for 5 guests with pure-veg dining, beachside stay, swimming pool, under ₹45,000`
+      `Plan a relaxed 3-day trip to ${dest} for 5 guests with pure-veg dining, beachside stay, swimming pool, under ₹45,000`
     );
     setError(null);
   }
@@ -1267,25 +1020,48 @@ export function AgentAssistantDrawer() {
                       : "mr-4 rounded-2xl rounded-bl-sm border border-border-warm bg-ivory px-3.5 py-2.5 text-xs leading-relaxed text-ink"
                   }
                 >
-                  <p>{msg.text}</p>
-                  {msg.suggestedDestinations &&
-                    msg.suggestedDestinations.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap gap-1.5">
-                        {msg.suggestedDestinations.map((destName) => (
-                          <button
-                            key={destName}
-                            type="button"
-                            disabled={loading}
-                            onClick={() =>
-                              void handlePickSuggestedDestination(destName)
-                            }
-                            className="cursor-pointer rounded-full border border-accent/40 bg-accent-soft px-2.5 py-1 text-[11px] font-semibold text-accent-ink transition-colors hover:bg-accent hover:text-ivory disabled:opacity-60"
-                          >
-                            Plan {destName}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                  <p className="whitespace-pre-line">{msg.text}</p>
+                  {msg.suggestedOptions && msg.suggestedOptions.length > 0 && (
+                    <div className="mt-2.5 space-y-2">
+                      {msg.suggestedOptions.map((opt) => (
+                        <div
+                          key={`${msg.id}-${opt.destination}`}
+                          className="rounded-xl border border-border-warm bg-surface p-2.5 text-[11px]"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-ink">
+                                {opt.destination}
+                                {opt.region ? ` · ${opt.region}` : ""}
+                              </p>
+                              {opt.highlights && (
+                                <p className="mt-0.5 text-ink-secondary">
+                                  {opt.highlights}
+                                </p>
+                              )}
+                              <p className="mt-1 text-[10px] text-ink-muted">
+                                {opt.suggestedDays
+                                  ? `${opt.suggestedDays} days`
+                                  : "Flexible days"}
+                                {opt.estimatedBudgetPerPersonInr
+                                  ? ` · ~${formatInr(opt.estimatedBudgetPerPersonInr)}/guest`
+                                  : ""}
+                                {opt.dietaryNote ? ` · ${opt.dietaryNote}` : ""}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => void handleBuildOptionHold(opt)}
+                              className="shrink-0 cursor-pointer rounded-full border border-accent/40 bg-accent-soft px-2.5 py-1 text-[10px] font-semibold text-accent-ink transition-colors hover:bg-accent hover:text-ivory disabled:opacity-60"
+                            >
+                              Build Hold
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {msg.summaryMeta && (
                     <p className="mt-1.5 text-[10px] font-medium text-ink-muted">
                       {msg.summaryMeta}
@@ -1295,7 +1071,9 @@ export function AgentAssistantDrawer() {
               ))}
               {loading && (
                 <div className="mr-4 rounded-2xl rounded-bl-sm border border-border-warm bg-ivory px-3.5 py-2 text-xs text-ink-muted">
-                  Checking stays, dining, and budget options…
+                  {loadingPhase === "chat"
+                    ? "Thinking…"
+                    : "Checking stays, dining, and budget options…"}
                 </div>
               )}
             </div>

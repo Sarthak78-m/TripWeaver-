@@ -258,7 +258,7 @@ export const TransitFareOptionSchema = z
 
 export const MobilityPayloadSchema = z
   .object({
-    origin: z.string().min(1),
+    origin: z.string(),
     destination: z.string().min(1),
     slug: z.string().min(1),
     source: DestinationSourceSchema,

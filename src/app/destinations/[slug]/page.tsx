@@ -781,8 +781,8 @@ export default async function DestinationDetailPage({
           region: dest.region || dest.state,
         }),
         computeRouteSummary({
-          originName: "Solapur",
-          originCoords: { lat: 17.6599, lng: 75.9064 },
+          originName: "",
+          originCoords: null,
           destinationName: dest.name,
           destinationCoords: destCoords,
           stops: dest.familyHighlights.slice(0, 4).map((h) => ({
@@ -963,7 +963,7 @@ export default async function DestinationDetailPage({
 
             {/* Route & Area Map */}
             <TripMap
-              origin="Solapur"
+              origin=""
               destination={dest.name}
               destinationCoordinates={destCoords}
               distanceKm={routeSummary?.distanceKm ?? null}
