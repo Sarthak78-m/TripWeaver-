@@ -6,11 +6,15 @@ import { useRouter } from "next/navigation";
 import type {
   AgentId,
   BudgetPayload,
+  BudgetTierId,
+  BudgetTierOption,
   Conflict,
   PlanGenerateResult,
   SSEEvent,
   StayOption,
   StaysPayload,
+  TransitFareOption,
+  TransportModePreference,
   TripPace,
 } from "@/lib/types";
 
@@ -27,6 +31,16 @@ type PreferenceChip = (typeof PREFERENCE_CHIPS)[number];
 
 const TRAVEL_PACES = ["Relaxed", "Balanced", "Active"] as const;
 type TravelPaceLabel = (typeof TRAVEL_PACES)[number];
+
+const TRANSPORT_MODE_OPTIONS: ReadonlyArray<{
+  id: TransportModePreference;
+  label: string;
+}> = [
+  { id: "any", label: "Any Mode" },
+  { id: "bus", label: "Bus / Travels" },
+  { id: "train", label: "Train" },
+  { id: "flight", label: "Flight" },
+];
 
 const PACE_TO_API: Record<TravelPaceLabel, TripPace> = {
   Relaxed: "relaxed",
@@ -144,6 +158,8 @@ interface TripFormState {
   guests: string;
   budgetInr: string;
   pace: TravelPaceLabel;
+  transportMode: TransportModePreference;
+  budgetTier?: BudgetTierId;
   preferences: PreferenceChip[];
   applyCounterProposal: boolean;
 }
@@ -161,6 +177,8 @@ interface ApiGenerateRequestBody {
   days: number;
   guests: number;
   pace: TripPace;
+  transportMode?: TransportModePreference;
+  budgetTier?: BudgetTierId;
   dietary?: string[];
   amenities?: string[];
   budgetCap?: number;
@@ -181,6 +199,7 @@ const EMPTY_FORM: TripFormState = {
   guests: "2",
   budgetInr: "",
   pace: "Balanced",
+  transportMode: "any",
   preferences: [],
   applyCounterProposal: false,
 };
@@ -194,6 +213,7 @@ const TARKARLI_EXAMPLE: TripFormState = {
   guests: "5",
   budgetInr: "60000",
   pace: "Relaxed",
+  transportMode: "any",
   preferences: [
     "Beachside",
     "Swimming Pool",
@@ -273,7 +293,14 @@ function mapFormToApiPayload(form: TripFormState): ApiGenerateRequestBody {
 
   if (dietary.length > 0) body.dietary = dietary;
   if (amenities.length > 0) body.amenities = amenities;
-  if (form.budgetInr.trim()) body.budgetCap = Number(form.budgetInr);
+  if (form.transportMode && form.transportMode !== "any") {
+    body.transportMode = form.transportMode;
+  }
+  if (form.budgetInr.trim()) {
+    body.budgetCap = Number(form.budgetInr);
+  } else if (form.budgetTier) {
+    body.budgetTier = form.budgetTier;
+  }
   if (form.applyCounterProposal) body.applyCounterProposal = true;
 
   return body;
@@ -397,6 +424,9 @@ interface MobilityPayloadShape {
   origin: string;
   destination: string;
   recommendedMode: string;
+  requestedMode?: TransportModePreference;
+  selectedFareMode?: string;
+  transitOptions?: TransitFareOption[];
   dailyCost: number;
   estimatedCost: number;
 }
@@ -827,19 +857,7 @@ export default function HomePage() {
     return null;
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (isStreaming) return;
-
-    const validationErrors = validateForm(form);
-    if (Object.keys(validationErrors).length > 0) {
-      setErrors(validationErrors);
-      return;
-    }
-
-    setErrors({});
-    const payload = mapFormToApiPayload(form);
-
+  async function runPlanGeneration(payload: ApiGenerateRequestBody) {
     const nextReqId = requestIdRef.current + 1;
     requestIdRef.current = nextReqId;
     abortControllerRef.current?.abort();
@@ -1042,6 +1060,37 @@ export default function HomePage() {
         abortControllerRef.current = null;
       }
     }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isStreaming) return;
+
+    const validationErrors = validateForm(form);
+    if (Object.keys(validationErrors).length > 0) {
+      setErrors(validationErrors);
+      return;
+    }
+
+    setErrors({});
+    const payload = mapFormToApiPayload(form);
+    await runPlanGeneration(payload);
+  }
+
+  async function handleSelectBudgetTier(tier: BudgetTierOption) {
+    if (isStreaming) return;
+    const nextTransportMode =
+      form.transportMode === "any" ? tier.transitMode : form.transportMode;
+    const nextForm: TripFormState = {
+      ...form,
+      budgetInr: "",
+      budgetTier: tier.id,
+      transportMode: nextTransportMode,
+    };
+    setForm(nextForm);
+    setErrors({});
+    const payload = mapFormToApiPayload(nextForm);
+    await runPlanGeneration(payload);
   }
 
   const destinationResponse = result?.responses.find(
@@ -1326,6 +1375,7 @@ export default function HomePage() {
                       setForm((current) => ({
                         ...current,
                         budgetInr: event.target.value,
+                        budgetTier: undefined,
                       }));
                       if (errors.budgetInr) {
                         setErrors((current) => ({
@@ -1413,6 +1463,38 @@ export default function HomePage() {
                 </button>
               ))}
             </div>
+
+            {/* Transport Mode Selector */}
+            <fieldset className="mt-4">
+              <legend className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+                Preferred transport
+              </legend>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {TRANSPORT_MODE_OPTIONS.map((modeOpt) => {
+                  const selected = form.transportMode === modeOpt.id;
+                  return (
+                    <button
+                      key={modeOpt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setForm((current) => ({
+                          ...current,
+                          transportMode: modeOpt.id,
+                        }))
+                      }
+                      className={
+                        selected
+                          ? "cursor-pointer rounded-full border border-accent bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-ink transition-colors"
+                          : "cursor-pointer rounded-full border border-border-warm bg-ivory px-3.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:bg-linen hover:text-ink"
+                      }
+                    >
+                      {modeOpt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
 
             {/* Preference Chips */}
             <fieldset className="mt-4">
@@ -1856,6 +1938,63 @@ export default function HomePage() {
                   </div>
                 )}
 
+                {/* Suggested Budget Tiers (when no custom cap or tier was requested) */}
+                {budgetPayload?.tierOptions &&
+                  budgetPayload.tierOptions.length > 0 &&
+                  !hasBudgetCap && (
+                    <div className="mt-5 rounded-xl border border-border-warm bg-surface p-4">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <div>
+                          <h4 className="text-sm font-semibold text-ink">
+                            Suggested Budget Tiers
+                          </h4>
+                          <p className="mt-0.5 text-xs text-ink-secondary">
+                            Select a tier to lock its transit class and stay level.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+                        {budgetPayload.tierOptions.map((tier) => (
+                          <button
+                            key={tier.id}
+                            type="button"
+                            disabled={isStreaming}
+                            onClick={() => void handleSelectBudgetTier(tier)}
+                            className={`flex h-full cursor-pointer flex-col rounded-xl border p-3.5 text-left transition-all hover:border-accent disabled:opacity-60 ${
+                              tier.recommended
+                                ? "border-accent/55 bg-accent-soft/45"
+                                : "border-border-warm bg-ivory"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold uppercase tracking-wide text-accent-ink">
+                                {tier.label}
+                              </span>
+                              {tier.recommended && (
+                                <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-ivory">
+                                  Recommended
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1.5 font-serif text-xl font-semibold text-ink">
+                              {formatInr(tier.total, budgetPayload.currency)}
+                            </p>
+                            <p className="text-[11px] text-ink-secondary">
+                              {formatInr(tier.perPerson, budgetPayload.currency)}{" "}
+                              / guest
+                            </p>
+                            <p className="mt-2 text-xs font-medium text-ink">
+                              {tier.transitModeLabel} · {tier.stayLabel}
+                            </p>
+                            <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">
+                              {tier.tagline}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                 {/* Counter-Proposal (only when returned by backend) */}
                 {budgetPayload?.counterProposal && (
                   <div className="mt-5 rounded-xl border border-accent/40 bg-accent-soft/65 p-4">
@@ -2033,6 +2172,38 @@ export default function HomePage() {
                               {formatInr(mobilityPayload.estimatedCost)} (
                               {formatInr(mobilityPayload.dailyCost)}/day)
                             </p>
+                            {mobilityPayload.transitOptions &&
+                              mobilityPayload.transitOptions.length > 0 && (
+                                <ul className="mt-2.5 space-y-1.5 border-t border-border-warm pt-2 text-[11px]">
+                                  {mobilityPayload.transitOptions.map((opt) => (
+                                    <li
+                                      key={opt.mode}
+                                      className="rounded-md border border-border-warm bg-ivory px-2.5 py-1.5"
+                                    >
+                                      <div className="flex items-center justify-between gap-2 font-semibold text-ink">
+                                        <span>{opt.label}</span>
+                                        <span>
+                                          {formatInr(
+                                            opt.totalTransitCost,
+                                            opt.currency,
+                                          )}
+                                        </span>
+                                      </div>
+                                      <p className="text-ink-muted">
+                                        {opt.serviceClass} · {opt.departureWindow}{" "}
+                                        ({Math.round(opt.durationMinutes / 60)}h{" "}
+                                        {opt.durationMinutes % 60}m)
+                                      </p>
+                                      {!opt.directAvailable &&
+                                        opt.hubTransferNote && (
+                                          <p className="mt-0.5 text-accent-ink">
+                                            {opt.hubTransferNote}
+                                          </p>
+                                        )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
                           </div>
                         )}
                       </div>

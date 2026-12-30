@@ -5,10 +5,15 @@ import {
 } from "../../data/destinationRepo";
 import type { Coordinates, DestinationSpot } from "../../data/types";
 import { computeRouteSummary, type RouteComputationResult } from "../geo/routeService";
+import {
+  fetchLiveMultiModeTransit,
+  normalizeRequestedTransportMode,
+} from "../transit/fareService";
 import type {
   AgentProvenance,
   AgentResponse,
   Conflict,
+  TransitFareOption as ServiceTransitFareOption,
   TripRequest,
 } from "../types";
 import {
@@ -422,6 +427,49 @@ export async function runMobilityAgent(
     signal: runtime?.signal,
   });
   const plan = buildMobilityPlan(ctx, request, originCoords, routeSummary);
+  const requestedMode = normalizeRequestedTransportMode(request.transportMode);
+  const fareResult = await fetchLiveMultiModeTransit({
+    origin: request.origin.trim() || "Solapur",
+    destination: ctx.destination.name,
+    distanceKm: plan.distanceFromOriginKm,
+    driveMinutes: plan.transitWindows[0]?.durationMinutes ?? 225,
+    guests: request.guests,
+    days: request.days,
+    requestedMode,
+    signal: runtime?.signal,
+  });
+
+  const selectedTransit: ServiceTransitFareOption = fareResult.selectedOption;
+  const effectiveTransitCost =
+    fareResult.isModeExplicit || requestedMode === "any"
+      ? selectedTransit.totalTransitCost
+      : plan.estimatedCost;
+  const effectiveDailyTransitCost = Math.round(
+    effectiveTransitCost / Math.max(1, request.days)
+  );
+  const recommendedModeText = `${selectedTransit.label} (${request.origin.trim() || "Origin City"} <-> ${ctx.destination.name})`;
+  const adjustedTransitWindows = plan.transitWindows.map((win) =>
+    win.legType === "outbound"
+      ? {
+          ...win,
+          mode: selectedTransit.label,
+          departureWindow: selectedTransit.departureWindow,
+          arrivalWindow: selectedTransit.arrivalWindow,
+          durationMinutes: selectedTransit.durationMinutes,
+          totalWindowMinutes: selectedTransit.durationMinutes + win.bufferMinutes,
+          notes: selectedTransit.notes ?? win.notes,
+        }
+      : win.legType === "return"
+        ? {
+            ...win,
+            mode: selectedTransit.label,
+            durationMinutes: selectedTransit.durationMinutes,
+            totalWindowMinutes: selectedTransit.durationMinutes + win.bufferMinutes,
+            notes: selectedTransit.notes ?? win.notes,
+          }
+        : win
+  );
+
   const baseConfidence =
     plan.originCoordinates !== null
       ? ctx.source === "db"
@@ -443,9 +491,10 @@ export async function runMobilityAgent(
         destination: ctx.destination.name,
         guests: request.guests,
         days: request.days,
+        transportMode: requestedMode,
       },
       distanceFromOriginKm: plan.distanceFromOriginKm,
-      recommendedMode: plan.recommendedMode,
+      recommendedMode: recommendedModeText,
       routes: plan.routes.map((r) => ({
         id: r.id,
         from: r.from,
@@ -455,7 +504,7 @@ export async function runMobilityAgent(
       })),
     }),
     buildFallback: () => ({
-      recommendedMode: plan.recommendedMode,
+      recommendedMode: recommendedModeText,
       confidence: baseConfidence,
     }),
     runtime,
@@ -464,9 +513,14 @@ export async function runMobilityAgent(
   const noteMap = new Map(
     (llmResult.data.routeNotes ?? []).map((n) => [n.id, n.notes])
   );
-  const enrichedRoutes = plan.routes.map((route) => {
+  const enrichedRoutes = plan.routes.map((route, idx) => {
     const note = noteMap.get(route.id);
-    return note ? { ...route, notes: note } : route;
+    const updatedMode = idx === 0 ? selectedTransit.label : route.mode;
+    return {
+      ...route,
+      mode: updatedMode,
+      ...(note ? { notes: note } : {}),
+    };
   });
 
   const payload = MobilityPayloadSchema.parse({
@@ -478,11 +532,14 @@ export async function runMobilityAgent(
     originCoordinates: plan.originCoordinates,
     distanceFromOriginKm: plan.distanceFromOriginKm,
     vehicleCount: plan.vehicleCount,
-    recommendedMode: llmResult.data.recommendedMode ?? plan.recommendedMode,
-    transitWindows: plan.transitWindows,
+    recommendedMode: llmResult.data.recommendedMode ?? recommendedModeText,
+    requestedMode: fareResult.requestedMode,
+    selectedFareMode: selectedTransit.mode,
+    transitOptions: fareResult.options,
+    transitWindows: adjustedTransitWindows,
     routes: enrichedRoutes,
-    dailyCost: plan.dailyCost,
-    estimatedCost: plan.estimatedCost,
+    dailyCost: effectiveDailyTransitCost,
+    estimatedCost: effectiveTransitCost,
     confidence: llmResult.data.confidence,
   });
 
@@ -500,7 +557,10 @@ export async function runMobilityAgent(
   }
 
   const outbound = payload.transitWindows[0];
-  if (outbound && outbound.durationMinutes > 360) {
+  const isRoadTransfer =
+    fareResult.selectedOption.mode === "bus" ||
+    fareResult.selectedOption.mode === "car";
+  if (isRoadTransfer && outbound && outbound.durationMinutes > 360) {
     conflicts.push({
       id: "mobility-long-transfer",
       agentId: "mobility",
@@ -510,6 +570,10 @@ export async function runMobilityAgent(
       resolution:
         "Start by 06:00, consider overnight train/flight plus local pickup, or add an extra stay night.",
     });
+  }
+
+  for (const hubConflict of fareResult.conflicts) {
+    conflicts.push(hubConflict);
   }
 
   if (payload.vehicleCount > 1) {
@@ -561,6 +625,7 @@ export async function runMobilityAgent(
       `destination:${ctx.destination.slug}`,
       `guests:${request.guests}`,
       `vehicles:${payload.vehicleCount}`,
+      `transportMode:${fareResult.requestedMode}`,
       ...(payload.distanceFromOriginKm !== null
         ? [`distance-km:${payload.distanceFromOriginKm}`]
         : []),

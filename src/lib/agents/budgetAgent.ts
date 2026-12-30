@@ -4,9 +4,14 @@ import type {
   BudgetBreakdown,
   BudgetCounterProposal,
   BudgetPayload,
+  BudgetTierId,
+  BudgetTierOption,
   Conflict,
   StayOption,
   StaysPayload,
+  TransitFareOption,
+  TransitModeCategory,
+  TransportModePreference,
   TripRequest,
 } from "../types";
 
@@ -34,6 +39,9 @@ interface DailyCostProfile {
   activityDaily: number;
   selectedStay?: StayOption;
   allStayOptions: StayOption[];
+  roomsNeeded: number;
+  transitOptions: TransitFareOption[];
+  requestedTransitMode?: TransportModePreference;
 }
 
 function readNumericField(payload: unknown, keys: string[]): number | undefined {
@@ -94,6 +102,17 @@ function deriveDailyCosts(input: BudgetPassInput): DailyCostProfile {
       : guests * 650);
 
   const mobilityResponse = peerResponses.find((r) => r.agentId === "mobility");
+  const mobilityPayloadObj =
+    mobilityResponse?.payload && typeof mobilityResponse.payload === "object"
+      ? (mobilityResponse.payload as Record<string, unknown>)
+      : undefined;
+  const transitOptions = Array.isArray(mobilityPayloadObj?.transitOptions)
+    ? (mobilityPayloadObj.transitOptions as TransitFareOption[])
+    : [];
+  const requestedTransitMode =
+    typeof mobilityPayloadObj?.requestedMode === "string"
+      ? (mobilityPayloadObj.requestedMode as TransportModePreference)
+      : request.transportMode;
   const mobilityDailyFromPayload = readNumericField(mobilityResponse?.payload, [
     "dailyCost",
     "mobilityDaily",
@@ -150,7 +169,194 @@ function deriveDailyCosts(input: BudgetPassInput): DailyCostProfile {
     activityDaily,
     selectedStay,
     allStayOptions,
+    roomsNeeded,
+    transitOptions,
+    requestedTransitMode,
   };
+}
+
+function buildBudgetTiers(input: {
+  guests: number;
+  days: number;
+  nights: number;
+  baseStays: number;
+  baseMobility: number;
+  baseCulinary: number;
+  baseItinerary: number;
+  profile: DailyCostProfile;
+}): BudgetTierOption[] {
+  const { guests, nights, baseStays, baseMobility, baseCulinary, baseItinerary, profile } = input;
+  const sortedStays = [...profile.allStayOptions].sort(
+    (a, b) => a.totalStayCost - b.totalStayCost
+  );
+
+  const budgetStay = sortedStays[0];
+  const comfortStay =
+    profile.selectedStay ??
+    sortedStays[Math.min(1, sortedStays.length - 1)] ??
+    budgetStay;
+  const premiumStay = sortedStays[sortedStays.length - 1] ?? comfortStay;
+
+  const isModeLocked =
+    profile.requestedTransitMode !== undefined &&
+    profile.requestedTransitMode !== "any";
+  const busOpt = profile.transitOptions.find((o) => o.mode === "bus");
+  const trainOpt = profile.transitOptions.find((o) => o.mode === "train");
+  const flightOpt = profile.transitOptions.find((o) => o.mode === "flight");
+  const firstOpt = profile.transitOptions[0];
+
+  const resolveTransitForTier = (
+    tier: BudgetTierId
+  ): { cost: number; mode: TransitModeCategory; label: string } => {
+    if (isModeLocked && firstOpt) {
+      return {
+        cost: Math.round(firstOpt.totalTransitCost),
+        mode: firstOpt.mode,
+        label: firstOpt.label,
+      };
+    }
+    if (tier === "budget") {
+      const opt = busOpt ?? trainOpt ?? firstOpt;
+      if (opt) {
+        return {
+          cost: Math.round(opt.totalTransitCost),
+          mode: opt.mode,
+          label: opt.label,
+        };
+      }
+      return {
+        cost: Math.round(baseMobility * 0.8),
+        mode: "bus",
+        label: "Bus / Economy Rail",
+      };
+    }
+    if (tier === "comfort") {
+      const opt = trainOpt ?? busOpt ?? firstOpt;
+      if (opt) {
+        return {
+          cost: Math.round(opt.totalTransitCost),
+          mode: opt.mode,
+          label: opt.label,
+        };
+      }
+      return {
+        cost: Math.round(baseMobility),
+        mode: "train",
+        label: "AC Train / Private Transfer",
+      };
+    }
+    if (flightOpt) {
+      return {
+        cost: Math.round(flightOpt.totalTransitCost),
+        mode: flightOpt.mode,
+        label: flightOpt.label,
+      };
+    }
+    return {
+      cost: Math.round(baseMobility * 1.45),
+      mode: firstOpt?.mode ?? "car",
+      label: firstOpt ? `${firstOpt.label} (Priority)` : "Flight + Private Transfer",
+    };
+  };
+
+  const tierDefinitions: Array<{
+    id: BudgetTierId;
+    label: string;
+    tagline: string;
+    stayOpt?: StayOption;
+    stayMultiplier: number;
+    culinaryMultiplier: number;
+    itineraryMultiplier: number;
+    recommended?: boolean;
+    highlights: string[];
+  }> = [
+    {
+      id: "budget",
+      label: "Value / Budget",
+      tagline: "Smart essentials with economical intercity transit and cozy rooms.",
+      stayOpt: budgetStay,
+      stayMultiplier: 0.78,
+      culinaryMultiplier: 0.85,
+      itineraryMultiplier: 0.85,
+      highlights: [
+        "Economy coach or sleeper rail fares",
+        "Value multi-room family stay",
+        "Local dining thalis & self-paced sightseeing",
+      ],
+    },
+    {
+      id: "comfort",
+      label: "Balanced / Comfort",
+      tagline: "Recommended balance of comfort, convenient transit, and verified stays.",
+      stayOpt: comfortStay,
+      stayMultiplier: 1,
+      culinaryMultiplier: 1,
+      itineraryMultiplier: 1,
+      recommended: true,
+      highlights: [
+        "AC rail or private highway comfort",
+        `${profile.roomsNeeded} matched family-split room(s)`,
+        "Curated local dining & relaxed sightseeing pace",
+      ],
+    },
+    {
+      id: "premium",
+      label: "Premium",
+      tagline: "Fastest air/hub connections, top-rated resort stay, and private cab.",
+      stayOpt: premiumStay,
+      stayMultiplier: 1.32,
+      culinaryMultiplier: 1.25,
+      itineraryMultiplier: 1.25,
+      highlights: [
+        "Priority flight + private station/airport pickup",
+        "Highest-rated resort suite or villa tier",
+        "Private chauffeur transfers & guided experiences",
+      ],
+    },
+  ];
+
+  return tierDefinitions.map((def) => {
+    const rawStayCost = def.stayOpt
+      ? def.stayOpt.pricePerNight * profile.roomsNeeded * nights
+      : Math.round(baseStays * def.stayMultiplier);
+    const staysCost =
+      def.id === "budget" && def.stayOpt && def.stayOpt.id === comfortStay?.id
+        ? Math.round(rawStayCost * 0.82)
+        : def.id === "premium" && def.stayOpt && def.stayOpt.id === comfortStay?.id
+          ? Math.round(rawStayCost * 1.25)
+          : Math.round(rawStayCost);
+
+    const transit = resolveTransitForTier(def.id);
+    const culinaryCost = Math.round(baseCulinary * def.culinaryMultiplier);
+    const itineraryCost = Math.round(baseItinerary * def.itineraryMultiplier);
+    const tierTotal = staysCost + transit.cost + culinaryCost + itineraryCost;
+    const perPerson = Number((tierTotal / Math.max(1, guests)).toFixed(2));
+
+    return {
+      id: def.id,
+      label: def.label,
+      tagline: def.tagline,
+      transitMode: transit.mode,
+      transitModeLabel: transit.label,
+      stayLabel:
+        def.stayOpt?.name ??
+        (def.id === "budget"
+          ? "Value Guest Stay"
+          : def.id === "premium"
+            ? "Signature Resort Stay"
+            : "Comfort Family Stay"),
+      total: tierTotal,
+      perPerson,
+      breakdown: {
+        stays: staysCost,
+        mobility: transit.cost,
+        culinary: culinaryCost,
+        itinerary: itineraryCost,
+      },
+      highlights: def.highlights,
+      ...(def.recommended ? { recommended: true } : {}),
+    };
+  });
 }
 
 function buildCounterProposal(
@@ -310,23 +516,49 @@ export async function runBudgetAgent(
 
   const profile = deriveDailyCosts(input);
 
-  const staysTotal = Math.round(nights * profile.staysCostPerNight);
-  const culinaryTotal = Math.round(days * profile.culinaryDaily);
-  const mobilityTotal = Math.round(days * profile.mobilityDaily);
-  const itineraryTotal = Math.round(days * profile.activityDaily);
-
-  const breakdown: BudgetBreakdown = {
-    stays: staysTotal,
-    mobility: mobilityTotal,
-    culinary: culinaryTotal,
-    itinerary: itineraryTotal,
-  };
-
-  const total = staysTotal + culinaryTotal + mobilityTotal + itineraryTotal;
-  const perPerson = Number((total / guests).toFixed(2));
+  const baseStaysTotal = Math.round(nights * profile.staysCostPerNight);
+  const baseCulinaryTotal = Math.round(days * profile.culinaryDaily);
+  const baseMobilityTotal = Math.round(days * profile.mobilityDaily);
+  const baseItineraryTotal = Math.round(days * profile.activityDaily);
 
   const budgetCap = request.budgetCap;
   const hasCap = typeof budgetCap === "number" && Number.isFinite(budgetCap);
+  const requestedTier = request.budgetTier;
+
+  const generatedTiers = buildBudgetTiers({
+    guests,
+    days,
+    nights,
+    baseStays: baseStaysTotal,
+    baseMobility: baseMobilityTotal,
+    baseCulinary: baseCulinaryTotal,
+    baseItinerary: baseItineraryTotal,
+    profile,
+  });
+
+  const matchedRequestedTier = requestedTier
+    ? generatedTiers.find((t) => t.id === requestedTier)
+    : undefined;
+
+  const breakdown: BudgetBreakdown = matchedRequestedTier
+    ? matchedRequestedTier.breakdown
+    : {
+        stays: baseStaysTotal,
+        mobility: baseMobilityTotal,
+        culinary: baseCulinaryTotal,
+        itinerary: baseItineraryTotal,
+      };
+
+  const total =
+    breakdown.stays +
+    breakdown.mobility +
+    breakdown.culinary +
+    breakdown.itinerary;
+  const perPerson = Number((total / guests).toFixed(2));
+
+  // Return 3 suggested budget tiers ONLY when user did not supply a cap or explicit tier.
+  const shouldSuggestTiers = !hasCap && !requestedTier;
+
   const overCap = hasCap && total > budgetCap;
   const variance = hasCap ? Number((total - budgetCap).toFixed(2)) : 0;
 
@@ -360,6 +592,7 @@ export async function runBudgetAgent(
     `days:${days}`,
     `nights:${nights}`,
     ...(hasCap ? [`budgetCap:${budgetCap}`] : []),
+    ...(requestedTier ? [`budgetTier:${requestedTier}`] : []),
     ...peerResponses.map((r) => `reconciled:${r.agentId}`),
   ];
 
@@ -386,6 +619,8 @@ export async function runBudgetAgent(
       breakdown,
       overCap,
       variance,
+      ...(requestedTier ? { selectedTier: requestedTier } : {}),
+      ...(shouldSuggestTiers ? { tierOptions: generatedTiers } : {}),
       ...(counterProposal ? { counterProposal } : {}),
     },
     conflicts,

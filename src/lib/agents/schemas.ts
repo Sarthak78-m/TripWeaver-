@@ -234,6 +234,28 @@ export const MobilityRouteSchema = z
   })
   .strict();
 
+export const TransitFareOptionSchema = z
+  .object({
+    mode: z.enum(["bus", "train", "flight", "car"]),
+    label: z.string().min(1),
+    operatorOrService: z.string().min(1),
+    serviceClass: z.string().min(1),
+    directAvailable: z.boolean(),
+    nearestHub: z.string().min(1).optional(),
+    hubTransferNote: z.string().min(1).optional(),
+    departureWindow: z.string().min(1),
+    arrivalWindow: z.string().min(1),
+    durationMinutes: z.number().int().positive(),
+    farePerGuestOneWay: z.number().finite().nonnegative(),
+    farePerGuestRoundTrip: z.number().finite().nonnegative(),
+    totalGroupRoundTrip: z.number().finite().nonnegative(),
+    localTransferAllowance: z.number().finite().nonnegative(),
+    totalTransitCost: z.number().finite().nonnegative(),
+    currency: z.string().min(1),
+    notes: z.string().min(1).optional(),
+  })
+  .strict();
+
 export const MobilityPayloadSchema = z
   .object({
     origin: z.string().min(1),
@@ -245,6 +267,11 @@ export const MobilityPayloadSchema = z
     distanceFromOriginKm: z.number().finite().nonnegative().nullable(),
     vehicleCount: z.number().int().positive(),
     recommendedMode: z.string().min(1),
+    requestedMode: z
+      .enum(["any", "bus", "travels", "train", "flight", "car"])
+      .optional(),
+    selectedFareMode: z.enum(["bus", "train", "flight", "car"]).optional(),
+    transitOptions: z.array(TransitFareOptionSchema).optional(),
     transitWindows: z.array(TransitWindowSchema).min(1),
     routes: z.array(MobilityRouteSchema).min(1),
     dailyCost: z.number().finite().nonnegative(),
@@ -255,6 +282,7 @@ export const MobilityPayloadSchema = z
 
 export type TransitWindow = z.infer<typeof TransitWindowSchema>;
 export type MobilityRoute = z.infer<typeof MobilityRouteSchema>;
+export type TransitFareOptionSchemaType = z.infer<typeof TransitFareOptionSchema>;
 export type MobilityPayload = z.infer<typeof MobilityPayloadSchema>;
 
 // --- Itinerary Agent ---

@@ -5,9 +5,13 @@ import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { DestinationListResult, KitchenType } from "@/data/types";
 import type {
+  BudgetTierId,
+  BudgetTierOption,
   PlanGenerateResult,
   StayOption,
   StaysPayload,
+  TransitFareOption,
+  TransportModePreference,
   TripPace,
 } from "@/lib/types";
 
@@ -20,6 +24,8 @@ interface ParsedConstraints {
   nights: number;
   guests: number;
   budgetCap?: number;
+  budgetTier?: BudgetTierId;
+  transportMode?: TransportModePreference;
   pace: TripPace;
   dietary: string[];
   amenities: string[];
@@ -355,6 +361,44 @@ function isGreetingOrSmallTalk(rawPrompt: string): boolean {
   );
 }
 
+function detectChatTransportMode(
+  lower: string
+): TransportModePreference | undefined {
+  if (/\b(?:flight|flights|air|airplane|aeroplane|fly)\b/.test(lower)) {
+    return "flight";
+  }
+  if (/\b(?:train|trains|rail|railway|vande\s+bharat|express)\b/.test(lower)) {
+    return "train";
+  }
+  if (/\b(?:private\s+travels|travels|sleeper\s+bus|volvo)\b/.test(lower)) {
+    return "travels";
+  }
+  if (/\b(?:bus|buses|coach)\b/.test(lower)) {
+    return "bus";
+  }
+  if (/\b(?:self[\s-]?drive|private\s+car|cab|taxi|sedan|suv|innova)\b/.test(lower)) {
+    return "car";
+  }
+  return undefined;
+}
+
+function detectChatBudgetTier(lower: string): BudgetTierId | undefined {
+  if (/\b(?:luxury|premium|deluxe|upscale)\b/.test(lower)) {
+    return "premium";
+  }
+  if (/\b(?:comfort|balanced|mid[\s-]?range)\b/.test(lower)) {
+    return "comfort";
+  }
+  if (
+    /\b(?:economical|value\s+tier|budget[\s-]?friendly|budget\s+tier|shoestring|cheap(?:est)?)\b/.test(
+      lower
+    )
+  ) {
+    return "budget";
+  }
+  return undefined;
+}
+
 function hasExplicitPlanningIntent(
   rawPrompt: string,
   constraints: ParsedConstraints
@@ -376,11 +420,13 @@ function hasExplicitPlanningIntent(
     );
   const hasBudget =
     constraints.budgetCap !== undefined ||
+    constraints.budgetTier !== undefined ||
     /(?:under|budget|cap|max|within|₹|rs\.?|inr)\s*\d/i.test(lower);
   const hasDietaryOrAmenity =
     /\b(?:pure[\s-]?veg(?:etarian)?|veg(?:etarian)?|jain|vegan|beach(?:side|front)?|(?:swimming\s+)?pool|air[\s-]?condition(?:ed|ing)?|wi-?fi|parking)\b/.test(
       lower
     );
+  const hasTransport = constraints.transportMode !== undefined;
   const hasActionKeyword = /\b(?:plan|book|hold|reserve|itinerary)\b/.test(
     lower
   );
@@ -390,6 +436,7 @@ function hasExplicitPlanningIntent(
     hasGuests ||
     hasBudget ||
     hasDietaryOrAmenity ||
+    hasTransport ||
     hasActionKeyword
   );
 }
@@ -578,6 +625,10 @@ export function parseTravelConstraints(
   if (/\bparking\b/.test(lower)) amenitySet.add("parking");
   const amenities = Array.from(amenitySet);
 
+  const transportMode = detectChatTransportMode(lower);
+  const budgetTier =
+    budgetCap === undefined ? detectChatBudgetTier(lower) : undefined;
+
   return {
     origin,
     originExplicit,
@@ -587,6 +638,8 @@ export function parseTravelConstraints(
     nights,
     guests,
     ...(budgetCap !== undefined ? { budgetCap } : {}),
+    ...(budgetTier ? { budgetTier } : {}),
+    ...(transportMode ? { transportMode } : {}),
     pace,
     dietary,
     amenities,
@@ -637,7 +690,7 @@ export function AgentAssistantDrawer() {
   const [error, setError] = useState<string | null>(null);
 
   // Ephemeral BYOK state — held strictly in component memory for this tab only.
-  const [showKeySetup, setShowKeySetup] = useState(false);
+  const [showKeySetup, setShowKeySetup] = useState(true);
   const [byokProvider, setByokProvider] = useState<ProviderChoice>("openai");
   const [byokModel, setByokModel] = useState("");
   const [customBaseUrl, setCustomBaseUrl] = useState("");
@@ -680,6 +733,15 @@ export function AgentAssistantDrawer() {
 
   const staysPayload = planResult?.responses.find((r) => r.agentId === "stays")
     ?.payload as StaysPayload | undefined;
+  const mobilityPayload = planResult?.responses.find(
+    (r) => r.agentId === "mobility"
+  )?.payload as
+    | {
+        recommendedMode?: string;
+        estimatedCost?: number;
+        transitOptions?: TransitFareOption[];
+      }
+    | undefined;
   const stayOptions: StayOption[] = staysPayload?.options ?? [];
   const activeStay =
     stayOptions.find((s) => s.id === selectedStayId) ?? stayOptions[0];
@@ -744,6 +806,13 @@ export function AgentAssistantDrawer() {
     constraints: ParsedConstraints,
     applyCounterProposal = false
   ) {
+    const ephemeralKey = byokKey.trim();
+    if (!ephemeralKey) {
+      setShowKeySetup(true);
+      setError("Add your API key to start chatting.");
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setValidationError(null);
@@ -764,11 +833,9 @@ export function AgentAssistantDrawer() {
 
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        "x-byok-required": "1",
+        "x-byok-key": ephemeralKey,
       };
-      const ephemeralKey = open ? byokKey.trim() : "";
-      if (ephemeralKey) {
-        headers["x-byok-key"] = ephemeralKey;
-      }
 
       const planRes = await fetch("/api/plans/generate", {
         method: "POST",
@@ -786,8 +853,15 @@ export function AgentAssistantDrawer() {
           ...(constraints.budgetCap !== undefined
             ? { budgetCap: constraints.budgetCap }
             : {}),
+          ...(constraints.budgetTier && constraints.budgetCap === undefined
+            ? { budgetTier: constraints.budgetTier }
+            : {}),
+          ...(constraints.transportMode
+            ? { transportMode: constraints.transportMode }
+            : {}),
           ...(applyCounterProposal ? { applyCounterProposal: true } : {}),
-          ...(ephemeralKey && byokProvider !== "custom"
+          requireByok: true,
+          ...(byokProvider !== "custom"
             ? {
                 byokProvider: {
                   provider: byokProvider,
@@ -819,14 +893,20 @@ export function AgentAssistantDrawer() {
         constraints,
         generated
       );
+      const generatedMobility = generated.responses.find(
+        (r) => r.agentId === "mobility"
+      )?.payload as
+        | { recommendedMode?: string; transitOptions?: TransitFareOption[] }
+        | undefined;
+      const tierCount = generated.reconciledBudget.tierOptions?.length ?? 0;
       const replyText =
         customSummary ||
         `I found options for ${constraints.origin} → ${constraints.destination} (${constraints.days}d/${constraints.nights}n, ${constraints.guests} guests). ${
           topStay ? `Top match: ${topStay.name}. ` : ""
-        }${generatedStays?.familySplitNote ?? ""} Estimated total: ${formatInr(
+        }${generatedMobility?.recommendedMode ? `Transit: ${generatedMobility.recommendedMode}. ` : ""}${generatedStays?.familySplitNote ?? ""} Estimated total: ${formatInr(
           generated.reconciledBudget.total,
           generated.reconciledBudget.currency
-        )}. Review and confirm your hold below.`;
+        )}${tierCount > 0 ? ` (${tierCount} budget tiers available below)` : ""}. Review and confirm your hold below.`;
 
       setMessages((prev) => [
         ...prev,
@@ -854,6 +934,12 @@ export function AgentAssistantDrawer() {
 
   async function handleChatSubmit(event: FormEvent) {
     event.preventDefault();
+    if (!byokKey.trim()) {
+      setShowKeySetup(true);
+      setError("Add your API key to start chatting.");
+      return;
+    }
+
     const text = prompt.trim();
     if (!text) {
       setError("Enter a message or trip details to continue.");
@@ -932,6 +1018,11 @@ export function AgentAssistantDrawer() {
 
   async function handlePickSuggestedDestination(destName: string) {
     if (loading) return;
+    if (!byokKey.trim()) {
+      setShowKeySetup(true);
+      setError("Add your API key to start chatting.");
+      return;
+    }
     const base = parsed ?? parseTravelConstraints("", destName);
     const nextConstraints: ParsedConstraints = {
       ...base,
@@ -961,6 +1052,11 @@ export function AgentAssistantDrawer() {
 
   function handleConfirmHold(event: FormEvent) {
     event.preventDefault();
+    if (!byokKey.trim()) {
+      setShowKeySetup(true);
+      setError("Add your API key to start chatting.");
+      return;
+    }
     if (!planResult) return;
 
     const cleanName = leadGuestName.trim();
@@ -1059,34 +1155,45 @@ export function AgentAssistantDrawer() {
           </div>
 
           {/* Quick Provider / Ephemeral BYOK Setup */}
-          {showKeySetup && (
+          {(showKeySetup || !byokKey.trim()) && (
             <div className="max-h-[38vh] shrink-0 overflow-y-auto border-b border-border-warm bg-linen/60 px-4 py-3 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <p className="font-semibold text-ink">
-                  Bring Your Own API Key (Optional)
+                  Bring Your Own API Key (Required)
                 </p>
                 <div className="flex items-center gap-2">
                   {byokKey && (
                     <button
                       type="button"
-                      onClick={() => setByokKey("")}
+                      onClick={() => {
+                        setByokKey("");
+                        setPlanResult(null);
+                        setConfirmedHold(null);
+                        setMatchedKitchen(null);
+                        setParsed(null);
+                        setShowKeySetup(true);
+                        setError("Add your API key to start chatting.");
+                      }}
                       className="cursor-pointer text-[11px] font-semibold text-danger underline"
                     >
                       Clear Key
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setShowKeySetup(false)}
-                    className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink"
-                  >
-                    Hide
-                  </button>
+                  {byokKey.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setShowKeySetup(false)}
+                      className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink"
+                    >
+                      Hide
+                    </button>
+                  )}
                 </div>
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">
-                Kept only in memory for this open tab and cleared when you close
-                it. Never saved or included in trip summaries.
+                {byokKey.trim()
+                  ? "Kept only in memory for this open tab and cleared on unmount or reset. Never saved or included in trip summaries."
+                  : "Add your API key to start chatting. Kept only in memory for this tab and never persisted."}
               </p>
               <div className="mt-2 grid grid-cols-2 gap-2">
                 <select
@@ -1126,7 +1233,16 @@ export function AgentAssistantDrawer() {
                 type="password"
                 autoComplete="off"
                 value={byokKey}
-                onChange={(e) => setByokKey(e.target.value)}
+                onChange={(e) => {
+                  const nextKey = e.target.value;
+                  setByokKey(nextKey);
+                  if (
+                    nextKey.trim() &&
+                    error === "Add your API key to start chatting."
+                  ) {
+                    setError(null);
+                  }
+                }}
                 placeholder="Paste your API key"
                 aria-label="Temporary API Key"
                 className="mt-2 w-full rounded-lg border border-border-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
@@ -1253,6 +1369,70 @@ export function AgentAssistantDrawer() {
                       /guest)
                     </span>
                   </div>
+                  {mobilityPayload?.transitOptions &&
+                    mobilityPayload.transitOptions.length > 0 && (
+                      <div className="mt-2 space-y-1 border-t border-border-warm pt-2 text-[11px]">
+                        <p className="font-semibold uppercase tracking-wide text-ink-muted">
+                          Transit Options
+                        </p>
+                        {mobilityPayload.transitOptions.map((opt) => (
+                          <div
+                            key={opt.mode}
+                            className="flex items-center justify-between gap-2 text-ink-secondary"
+                          >
+                            <span className="truncate">{opt.label}</span>
+                            <span className="shrink-0 font-semibold text-ink">
+                              {formatInr(opt.totalTransitCost, opt.currency)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  {planResult.reconciledBudget.tierOptions &&
+                    planResult.reconciledBudget.tierOptions.length > 0 &&
+                    parsed && (
+                      <div className="mt-2 space-y-1.5 border-t border-border-warm pt-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+                          Suggested Budget Tiers
+                        </p>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {planResult.reconciledBudget.tierOptions.map(
+                            (tier: BudgetTierOption) => (
+                              <button
+                                key={tier.id}
+                                type="button"
+                                disabled={loading}
+                                onClick={() => {
+                                  const nextConstraints: ParsedConstraints = {
+                                    ...parsed,
+                                    budgetTier: tier.id,
+                                    transportMode:
+                                      parsed.transportMode ?? tier.transitMode,
+                                  };
+                                  setParsed(nextConstraints);
+                                  void executeDraft(
+                                    `Switch to ${tier.label} tier`,
+                                    nextConstraints,
+                                    false
+                                  );
+                                }}
+                                className="cursor-pointer rounded-lg border border-border-warm bg-surface px-2 py-1.5 text-left transition-colors hover:border-accent disabled:opacity-60"
+                              >
+                                <span className="block truncate text-[10px] font-semibold text-accent-ink">
+                                  {tier.label.split("/")[0].trim()}
+                                </span>
+                                <span className="block text-[11px] font-bold text-ink">
+                                  {formatInr(
+                                    tier.total,
+                                    planResult.reconciledBudget.currency
+                                  )}
+                                </span>
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    )}
                   {planResult.reconciledBudget.overCap && parsed && (
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-700/25 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-950">
                       <span>

@@ -34,8 +34,15 @@ const AgentsRequestSchema = z
     amenities: z.array(z.string().min(1)).optional(),
     budgetCap: z.number().finite().positive().optional(),
     pace: TripPaceSchema.optional(),
+    transportMode: z
+      .enum(["any", "bus", "travels", "train", "flight", "car"])
+      .optional(),
+    budgetTier: z.enum(["budget", "comfort", "premium"]).optional(),
     byokKey: z.string().min(1).optional(),
     apiKey: z.string().min(1).optional(),
+    requireByok: z.boolean().optional(),
+    assistantMode: z.boolean().optional(),
+    mode: z.enum(["standard", "assistant"]).optional(),
     byokProvider: z
       .object({
         provider: z.string().trim().min(1),
@@ -95,6 +102,35 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const rawObj =
+    rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+      ? (rawBody as Record<string, unknown>)
+      : undefined;
+  const rawHeaderKey =
+    request.headers.get("x-byok-key")?.trim() ||
+    request.headers.get("x-api-key")?.trim() ||
+    "";
+  const rawBodyKey =
+    (typeof rawObj?.byokKey === "string" ? rawObj.byokKey.trim() : "") ||
+    (typeof rawObj?.apiKey === "string" ? rawObj.apiKey.trim() : "");
+  const requireByokHeader =
+    request.headers.get("x-byok-required")?.trim().toLowerCase() ??
+    request.headers.get("x-assistant-mode")?.trim().toLowerCase() ??
+    "";
+  const byokRequiredPreCheck =
+    requireByokHeader === "1" ||
+    requireByokHeader === "true" ||
+    rawObj?.requireByok === true ||
+    rawObj?.assistantMode === true ||
+    rawObj?.mode === "assistant";
+
+  if (byokRequiredPreCheck && !(rawHeaderKey || rawBodyKey)) {
+    return NextResponse.json(
+      { error: "API key is required." },
+      { status: 401, headers: NO_STORE_HEADERS }
+    );
+  }
+
   const parsed = AgentsRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json(
@@ -140,6 +176,8 @@ export async function POST(request: NextRequest) {
     amenities: body.amenities ?? [],
     ...(body.budgetCap !== undefined ? { budgetCap: body.budgetCap } : {}),
     pace: body.pace ?? "balanced",
+    ...(body.transportMode ? { transportMode: body.transportMode } : {}),
+    ...(body.budgetTier ? { budgetTier: body.budgetTier } : {}),
     ...(body.byokProvider ? { byokProvider: body.byokProvider } : {}),
   };
 

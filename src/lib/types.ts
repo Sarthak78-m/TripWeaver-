@@ -14,6 +14,18 @@ export type Amenity = string;
 
 export type TripPace = "relaxed" | "balanced" | "packed";
 
+export type TransportModePreference =
+  | "any"
+  | "bus"
+  | "travels"
+  | "train"
+  | "flight"
+  | "car";
+
+export type TransitModeCategory = "bus" | "train" | "flight" | "car";
+
+export type BudgetTierId = "budget" | "comfort" | "premium";
+
 export interface ByokProviderRef {
   provider: string;
   model?: string;
@@ -68,8 +80,44 @@ export interface TripRequest {
   amenities: string[];
   budgetCap?: number;
   pace?: TripPace;
+  transportMode?: TransportModePreference;
+  budgetTier?: BudgetTierId;
   /** Provider metadata only — never store or forward raw API key strings here. */
   byokProvider?: ByokProviderRef;
+}
+
+export interface TransitFareOption {
+  mode: TransitModeCategory;
+  label: string;
+  operatorOrService: string;
+  serviceClass: string;
+  directAvailable: boolean;
+  nearestHub?: string;
+  hubTransferNote?: string;
+  departureWindow: string;
+  arrivalWindow: string;
+  durationMinutes: number;
+  farePerGuestOneWay: number;
+  farePerGuestRoundTrip: number;
+  totalGroupRoundTrip: number;
+  localTransferAllowance: number;
+  totalTransitCost: number;
+  currency: string;
+  notes?: string;
+}
+
+export interface BudgetTierOption {
+  id: BudgetTierId;
+  label: string;
+  tagline: string;
+  transitMode: TransitModeCategory;
+  transitModeLabel: string;
+  stayLabel: string;
+  total: number;
+  perPerson: number;
+  breakdown: BudgetBreakdown;
+  highlights: string[];
+  recommended?: boolean;
 }
 
 export interface StayOption {
@@ -115,6 +163,8 @@ export interface BudgetPayload {
   breakdown: BudgetBreakdown;
   overCap: boolean;
   variance: number;
+  selectedTier?: BudgetTierId;
+  tierOptions?: BudgetTierOption[];
   counterProposal?: BudgetCounterProposal;
 }
 

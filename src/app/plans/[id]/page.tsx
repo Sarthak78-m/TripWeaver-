@@ -8,10 +8,13 @@ import type {
   AgentResponse,
   AgentStatus,
   BudgetPayload,
+  BudgetTierOption,
   Conflict,
   PlanGenerateResult,
   StayOption,
   StaysPayload,
+  TransitFareOption,
+  TransportModePreference,
   TripPace,
 } from "@/lib/types";
 
@@ -204,6 +207,9 @@ interface MobilityPayloadShape {
   origin: string;
   destination: string;
   recommendedMode: string;
+  requestedMode?: TransportModePreference;
+  selectedFareMode?: string;
+  transitOptions?: TransitFareOption[];
   dailyCost: number;
   estimatedCost: number;
   destinationCoordinates?: { lat: number; lng: number };
@@ -584,6 +590,63 @@ export default function PlanDetailPage({
     return () => controller.abort();
   }, [decodedId]);
 
+  async function handleSelectBudgetTier(tier: BudgetTierOption) {
+    if (loadState.status !== "ready" || reconciling) return;
+    setReconciling(true);
+    setReconcileError(null);
+
+    try {
+      const currentReq = loadState.result.requestEcho;
+      const res = await fetch("/api/plans/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          origin: currentReq.origin,
+          destination: currentReq.destination,
+          days: currentReq.days,
+          nights: currentReq.nights,
+          guests: currentReq.guests,
+          dietary: currentReq.dietary,
+          amenities: currentReq.amenities,
+          ...(currentReq.pace ? { pace: currentReq.pace } : {}),
+          transportMode:
+            currentReq.transportMode && currentReq.transportMode !== "any"
+              ? currentReq.transportMode
+              : tier.transitMode,
+          budgetTier: tier.id,
+        }),
+        cache: "no-store",
+      });
+
+      if (!res.ok) {
+        throw new Error(`Could not switch tier (HTTP ${res.status}).`);
+      }
+
+      const nextResult = stripUnexpectedCredentials(
+        (await res.json()) as PlanGenerateResult
+      );
+      const updatedForView: PlanGenerateResult = {
+        ...nextResult,
+        planId: loadState.result.planId,
+      };
+      try {
+        window.sessionStorage?.setItem(
+          `${PLAN_STORAGE_PREFIX}${updatedForView.planId}`,
+          JSON.stringify({ result: updatedForView })
+        );
+      } catch {
+        // Ignore storage write errors.
+      }
+      setLoadState({ status: "ready", result: updatedForView });
+    } catch (err) {
+      setReconcileError(
+        err instanceof Error ? err.message : "Failed to switch budget tier."
+      );
+    } finally {
+      setReconciling(false);
+    }
+  }
+
   async function handleApplyCounterProposal() {
     if (loadState.status !== "ready" || reconciling) return;
     setReconciling(true);
@@ -946,6 +1009,62 @@ export default function PlanDetailPage({
               })}
             </div>
 
+            {budgetPayload.tierOptions &&
+              budgetPayload.tierOptions.length > 0 &&
+              !hasBudgetCap && (
+                <div className="mt-5 rounded-xl border border-border-warm bg-ivory/75 p-4">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-ink">
+                        Suggested Budget Tiers
+                      </h3>
+                      <p className="mt-0.5 text-xs text-ink-secondary">
+                        Compare transit classes and room tiers or pick one below.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+                    {budgetPayload.tierOptions.map((tier) => (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        disabled={reconciling}
+                        onClick={() => void handleSelectBudgetTier(tier)}
+                        className={`flex h-full cursor-pointer flex-col rounded-xl border p-4 text-left transition-all hover:border-accent disabled:opacity-60 ${
+                          tier.recommended
+                            ? "border-accent/55 bg-accent-soft/45"
+                            : "border-border-warm bg-surface"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold uppercase tracking-wide text-accent-ink">
+                            {tier.label}
+                          </span>
+                          {tier.recommended && (
+                            <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-ivory">
+                              Recommended
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1.5 font-serif text-2xl font-semibold text-ink">
+                          {formatInr(tier.total, budgetPayload.currency)}
+                        </p>
+                        <p className="text-xs text-ink-secondary">
+                          {formatInr(tier.perPerson, budgetPayload.currency)} /
+                          guest
+                        </p>
+                        <p className="mt-2 text-xs font-medium text-ink">
+                          {tier.transitModeLabel} · {tier.stayLabel}
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+                          {tier.tagline}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
             {budgetPayload.counterProposal && (
               <div className="mt-5 rounded-xl border border-accent/40 bg-accent-soft/65 p-4 sm:p-5">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1292,6 +1411,39 @@ export default function PlanDetailPage({
                 Route: {mobilityPayload.origin || "Origin unset"} →{" "}
                 {mobilityPayload.destination}
               </p>
+              {mobilityPayload.transitOptions &&
+                mobilityPayload.transitOptions.length > 0 && (
+                  <ul className="mt-3 space-y-2 border-t border-border-warm pt-3 text-xs">
+                    {mobilityPayload.transitOptions.map((opt) => (
+                      <li
+                        key={opt.mode}
+                        className="rounded-lg border border-border-warm bg-ivory p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-semibold text-ink">
+                          <span>{opt.label}</span>
+                          <span>
+                            {formatInr(opt.totalTransitCost, opt.currency)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-ink-secondary">
+                          {opt.serviceClass} ·{" "}
+                          {formatInr(opt.farePerGuestRoundTrip, opt.currency)}
+                          /guest RT
+                        </p>
+                        <p className="text-[11px] text-ink-muted">
+                          {opt.departureWindow} → {opt.arrivalWindow} (
+                          {Math.round(opt.durationMinutes / 60)}h{" "}
+                          {opt.durationMinutes % 60}m)
+                        </p>
+                        {!opt.directAvailable && opt.hubTransferNote && (
+                          <p className="mt-1 text-[11px] font-medium text-accent-ink">
+                            {opt.hubTransferNote}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
             </section>
           )}
 

@@ -4,8 +4,10 @@ import {
   streamTripOrchestrator,
 } from "../../../../lib/coordinator";
 import type {
+  BudgetTierId,
   ByokProviderRef,
   SSEEvent,
+  TransportModePreference,
   TripPace,
   TripRequest,
 } from "../../../../lib/types";
@@ -18,6 +20,19 @@ const NO_STORE_HEADERS = {
 } as const;
 
 const VALID_PACES = new Set<TripPace>(["relaxed", "balanced", "packed"]);
+const VALID_TRANSPORT_MODES = new Set<TransportModePreference>([
+  "any",
+  "bus",
+  "travels",
+  "train",
+  "flight",
+  "car",
+]);
+const VALID_BUDGET_TIERS = new Set<BudgetTierId>([
+  "budget",
+  "comfort",
+  "premium",
+]);
 
 interface ValidationResult {
   valid: boolean;
@@ -114,6 +129,24 @@ function validateAndExtract(
   }
 
   if (
+    raw.transportMode !== undefined &&
+    (typeof raw.transportMode !== "string" ||
+      !VALID_TRANSPORT_MODES.has(raw.transportMode as TransportModePreference))
+  ) {
+    fieldErrors.transportMode =
+      "transportMode must be one of: any, bus, travels, train, flight, car.";
+  }
+
+  if (
+    raw.budgetTier !== undefined &&
+    (typeof raw.budgetTier !== "string" ||
+      !VALID_BUDGET_TIERS.has(raw.budgetTier as BudgetTierId))
+  ) {
+    fieldErrors.budgetTier =
+      "budgetTier must be one of: budget, comfort, premium.";
+  }
+
+  if (
     raw.amenities !== undefined &&
     (!Array.isArray(raw.amenities) ||
       raw.amenities.some((item) => typeof item !== "string"))
@@ -166,6 +199,12 @@ function validateAndExtract(
       ? { budgetCap: raw.budgetCap }
       : {}),
     ...(typeof raw.pace === "string" ? { pace: raw.pace as TripPace } : {}),
+    ...(typeof raw.transportMode === "string"
+      ? { transportMode: raw.transportMode as TransportModePreference }
+      : {}),
+    ...(typeof raw.budgetTier === "string"
+      ? { budgetTier: raw.budgetTier as BudgetTierId }
+      : {}),
     ...(byokProvider ? { byokProvider } : {}),
   };
 
@@ -205,6 +244,31 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-byok-key")?.trim() ||
       request.headers.get("x-api-key")?.trim() ||
       null;
+    const rawObj =
+      rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+        ? (rawBody as Record<string, unknown>)
+        : undefined;
+    const bodyByokKey =
+      (typeof rawObj?.byokKey === "string" ? rawObj.byokKey.trim() : "") ||
+      (typeof rawObj?.apiKey === "string" ? rawObj.apiKey.trim() : "");
+    const requireByokHeader =
+      request.headers.get("x-byok-required")?.trim().toLowerCase() ??
+      request.headers.get("x-assistant-mode")?.trim().toLowerCase() ??
+      "";
+    const byokRequiredMode =
+      requireByokHeader === "1" ||
+      requireByokHeader === "true" ||
+      rawObj?.requireByok === true ||
+      rawObj?.assistantMode === true ||
+      rawObj?.mode === "assistant";
+
+    if (byokRequiredMode && !(headerByokKey || bodyByokKey)) {
+      return NextResponse.json(
+        { error: "API key is required." },
+        { status: 401, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const validation = validateAndExtract(rawBody, headerByokKey);
 
     if (!validation.valid || !validation.tripRequest) {

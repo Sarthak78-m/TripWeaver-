@@ -16,6 +16,11 @@ import {
 } from "./agents/llmClient";
 import { runMobilityAgent } from "./agents/mobilityAgent";
 import {
+  fetchLiveMultiModeTransit,
+  normalizeBudgetTier,
+  normalizeRequestedTransportMode,
+} from "./transit/fareService";
+import {
   publishPlanEvent,
   type ConflictResolvedPayload,
   type NegotiationRoundPayload,
@@ -324,6 +329,9 @@ export function normalizeTripRequest(request: TripRequest): TripRequest {
       }
     : undefined;
 
+  const transportMode = normalizeRequestedTransportMode(request.transportMode);
+  const budgetTier = normalizeBudgetTier(request.budgetTier);
+
   return {
     origin: request.origin.trim(),
     destination: request.destination.trim(),
@@ -336,6 +344,8 @@ export function normalizeTripRequest(request: TripRequest): TripRequest {
       ? { budgetCap: request.budgetCap }
       : {}),
     pace,
+    ...(transportMode !== "any" ? { transportMode } : {}),
+    ...(budgetTier ? { budgetTier } : {}),
     ...(sanitizedByok ? { byokProvider: sanitizedByok } : {}),
   };
 }
@@ -424,39 +434,43 @@ async function runMockCulinaryAgent(
 
 async function runMockMobilityAgent(
   request: TripRequest
-): Promise<
-  AgentResponse<{
-    origin: string;
-    destination: string;
-    recommendedMode: string;
-    dailyCost: number;
-    estimatedCost: number;
-  }>
-> {
-  const multiRowVehicle = request.guests > 4;
-  const recommendedMode = multiRowVehicle
-    ? `7-seater MPV / SUV (${request.origin} <-> ${request.destination})`
-    : `AC Sedan (${request.origin} <-> ${request.destination})`;
-  const dailyCost = multiRowVehicle ? 3600 : 2500;
-  const estimatedCost = dailyCost * request.days;
+): Promise<AgentResponse<Record<string, unknown>>> {
+  const requestedMode = normalizeRequestedTransportMode(request.transportMode);
+  const fareResult = await fetchLiveMultiModeTransit({
+    origin: request.origin || "Origin City",
+    destination: request.destination,
+    distanceKm: 360,
+    driveMinutes: 225,
+    guests: request.guests,
+    days: request.days,
+    requestedMode,
+  });
+  const selected = fareResult.selectedOption;
+  const recommendedMode = `${selected.label} (${request.origin} <-> ${request.destination})`;
+  const estimatedCost = selected.totalTransitCost;
+  const dailyCost = Math.round(estimatedCost / Math.max(1, request.days));
 
   return {
     agentId: "mobility",
-    status: "success",
+    status: fareResult.conflicts.length > 0 ? "conflict" : "success",
     constraintsApplied: [
       `origin:${request.origin}`,
       `destination:${request.destination}`,
       `guests:${request.guests}`,
       `days:${request.days}`,
+      `transportMode:${requestedMode}`,
     ],
     payload: {
       origin: request.origin,
       destination: request.destination,
       recommendedMode,
+      requestedMode,
+      selectedFareMode: selected.mode,
+      transitOptions: fareResult.options,
       dailyCost,
       estimatedCost,
     },
-    conflicts: [],
+    conflicts: fareResult.conflicts,
     provenance: [makeProvenance("tripweaver:mock-mobility-v2", "dynamic-mock", 0.83)],
   };
 }
