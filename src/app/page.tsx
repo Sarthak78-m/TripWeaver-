@@ -3,6 +3,16 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import {
+  FeaturedDestinationsSection,
+  FinalCtaBanner,
+  HeroSection,
+  PersonalizedTravelSection,
+  SampleItinerarySection,
+  SiteFooter,
+  WhyChooseSection,
+} from "@/components/LandingSections";
+import { TravelDatePicker } from "@/components/TravelDatePicker";
 import type {
   AgentId,
   BudgetPayload,
@@ -154,15 +164,25 @@ interface TripFormState {
   prompt: string;
   origin: string;
   destination: string;
+  travelDate: string;
   days: string;
   guests: string;
   budgetInr: string;
+  budgetPreset: string;
   pace: TravelPaceLabel;
   transportMode: TransportModePreference;
   budgetTier?: BudgetTierId;
   preferences: PreferenceChip[];
   applyCounterProposal: boolean;
 }
+
+const BUDGET_PRESETS = [
+  { id: "5k-10k", label: "₹5k – ₹10k", cap: "10000" },
+  { id: "10k-25k", label: "₹10k – ₹25k", cap: "25000" },
+  { id: "25k-50k", label: "₹25k – ₹50k", cap: "50000" },
+  { id: "50k-1l", label: "₹50k – ₹1L", cap: "100000" },
+  { id: "custom", label: "Custom / Flexible", cap: "" },
+] as const;
 
 interface FormErrors {
   destination?: string;
@@ -195,9 +215,11 @@ const EMPTY_FORM: TripFormState = {
   prompt: "",
   origin: "",
   destination: "",
+  travelDate: "",
   days: "3",
   guests: "2",
   budgetInr: "",
+  budgetPreset: "5k-10k",
   pace: "Balanced",
   transportMode: "any",
   preferences: [],
@@ -209,9 +231,11 @@ const TARKARLI_EXAMPLE: TripFormState = {
     "Plan a relaxed 3-day family trip to Tarkarli for five people from Solapur. We prefer beachside accommodation, pure vegetarian food, a swimming pool, and minimal travelling.",
   origin: "Solapur",
   destination: "Tarkarli",
+  travelDate: "",
   days: "3",
   guests: "5",
   budgetInr: "60000",
+  budgetPreset: "custom",
   pace: "Relaxed",
   transportMode: "any",
   preferences: [
@@ -556,89 +580,13 @@ function savePlanToSessionStorage(
   }
 }
 
-const HOW_IT_WORKS_STEPS = [
-  {
-    step: "01",
-    title: "Describe your trip",
-    description:
-      "Enter your origin, destination, duration, guests, INR budget cap, pace, and dietary or amenity preferences.",
-  },
-  {
-    step: "02",
-    title: "Tailored recommendations come together",
-    description:
-      "Stays, dining, routes, daily timing, and budget are organized together so every part of your trip fits smoothly.",
-  },
-  {
-    step: "03",
-    title: "Review your personalized travel plan",
-    description:
-      "Explore your estimated budget breakdown, suggested adjustments, and complete day-wise itinerary in one place.",
-  },
-] as const;
-
-function ContourBackdrop() {
-  return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 overflow-hidden"
-    >
-      <svg
-        className="absolute -right-28 top-2 h-[420px] w-[480px] text-border-warm opacity-60"
-        viewBox="0 0 480 420"
-        fill="none"
-      >
-        <path
-          d="M55 20C140 85 160 155 245 190C330 225 405 180 460 250"
-          stroke="currentColor"
-          strokeWidth="1.1"
-        />
-        <path
-          d="M15 70C120 135 165 205 265 235C365 265 420 245 480 315"
-          stroke="currentColor"
-          strokeWidth="1.1"
-        />
-        <path
-          d="M90 0C165 65 205 110 295 140C385 170 430 140 480 185"
-          stroke="currentColor"
-          strokeWidth="0.9"
-          strokeDasharray="4 6"
-        />
-        <circle cx="245" cy="190" r="3" fill="#D1C2AD" />
-        <circle cx="295" cy="140" r="2.5" fill="#D1C2AD" />
-      </svg>
-      <svg
-        className="absolute -left-32 bottom-4 h-[360px] w-[420px] text-border-warm opacity-55"
-        viewBox="0 0 420 360"
-        fill="none"
-      >
-        <path
-          d="M0 100C85 110 135 185 215 215C295 245 340 210 400 285"
-          stroke="currentColor"
-          strokeWidth="1.1"
-        />
-        <path
-          d="M0 160C95 175 140 245 225 270C310 295 355 275 410 340"
-          stroke="currentColor"
-          strokeWidth="1.1"
-        />
-        <path
-          d="M25 60C115 70 175 135 245 165C315 195 365 185 420 230"
-          stroke="currentColor"
-          strokeWidth="0.9"
-          strokeDasharray="4 6"
-        />
-      </svg>
-    </div>
-  );
-}
-
 export default function HomePage() {
   const router = useRouter();
   const [form, setForm] = useState<TripFormState>(INITIAL_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
 
   const [streamStatus, setStreamStatus] = useState<StreamLifecycle>("idle");
+  const [showMorePrefs, setShowMorePrefs] = useState(false);
   const [agentStates, setAgentStates] = useState<
     Record<AgentId, AgentLiveState>
   >(createInitialAgentStates);
@@ -651,6 +599,7 @@ export default function HomePage() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const coordinationSectionRef = useRef<HTMLElement | null>(null);
+  const destinationInputRef = useRef<HTMLInputElement | null>(null);
   const paceButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const isStreaming = streamStatus === "streaming";
@@ -1128,189 +1077,148 @@ export default function HomePage() {
 
   const hasBudgetCap = typeof result?.requestEcho.budgetCap === "number";
 
+  function scrollToPlanner(focusDestination = true) {
+    const el = document.getElementById("plan-trip");
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (focusDestination) {
+      window.setTimeout(() => destinationInputRef.current?.focus(), 420);
+    }
+  }
+
+  function handleLoadSampleItinerary() {
+    if (isStreaming) return;
+    setForm(TARKARLI_EXAMPLE);
+    setErrors({});
+    resetRunState();
+    setShowMorePrefs(true);
+    scrollToPlanner(false);
+  }
+
   return (
-    <main className="relative">
-      {/* Hero + Planning Form */}
+    <main className="relative overflow-x-clip">
+      {/* 2. Hero Section */}
+      <HeroSection onStartPlanning={() => scrollToPlanner(true)} />
+
+      {/* 3. Floating Trip Planning Form (overlapping hero) */}
       <section
         id="plan-trip"
-        className="relative overflow-hidden border-b border-border-warm bg-ivory pb-12 pt-6 sm:pb-14 sm:pt-8 lg:pb-16 lg:pt-9"
+        className="relative z-20 mx-auto -mt-20 max-w-6xl scroll-mt-24 px-4 pb-8 sm:-mt-24 sm:px-6 lg:px-8"
       >
-        <ContourBackdrop />
-
-        <div className="relative mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-2xl text-center">
-            <h1 className="font-serif text-4xl font-semibold tracking-tight text-ink sm:text-5xl lg:text-[3.1rem] lg:leading-[1.08]">
-              Where are you traveling?
-            </h1>
-            <p className="mt-2.5 text-base leading-relaxed text-ink-secondary sm:text-[17px]">
-              Describe your journey once. Get stays, dining, routes, daily
-              pacing, and budget organized into one calm, unified itinerary.
+        <form
+          onSubmit={handleSubmit}
+          noValidate
+          className="tw-surface-card rounded-3xl p-5 sm:p-7"
+          aria-label="Trip planning request"
+        >
+          {/* Card Header */}
+          <div>
+            <h2 className="font-serif text-[1.5rem] font-semibold tracking-tight text-ink sm:text-[1.75rem]">
+              Plan Your Dream Trip
+            </h2>
+            <p className="mt-0.5 text-[13.5px] text-ink-secondary">
+              Tell us your travel preferences and let TripWeaver do the rest!
             </p>
           </div>
 
-          <form
-            onSubmit={handleSubmit}
-            noValidate
-            className="tw-surface-card mt-5 rounded-2xl p-4 sm:p-6"
-            aria-label="Trip planning request"
-          >
-            {/* Primary Prompt Field */}
-            <div>
+          {/* Compact Horizontal Desktop Form Row */}
+          <div className="mt-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-[1fr_1.1fr_1.1fr_0.95fr_1.05fr_auto] lg:items-end lg:gap-3">
+            <div className="flex min-w-0 flex-col">
               <label
-                htmlFor="trip-prompt"
-                className="block text-sm font-semibold text-ink"
+                htmlFor="trip-origin"
+                className="mb-1.5 block text-[11px] font-semibold uppercase leading-none tracking-[0.12em] text-ink-secondary"
               >
-                Your travel request
+                From
               </label>
-              <textarea
-                id="trip-prompt"
-                name="prompt"
-                rows={3}
-                value={form.prompt}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setForm((current) => ({ ...current, prompt: value }));
-                }}
-                placeholder="Describe your ideal trip — e.g. beachside stay, pure vegetarian dining, relaxed pace."
-                className="mt-1.5 block w-full resize-y rounded-xl border border-border-strong bg-surface px-4 py-2.5 text-[15px] leading-relaxed text-ink placeholder:text-ink-muted/75 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+              <input
+                id="trip-origin"
+                name="origin"
+                type="text"
+                value={form.origin}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    origin: event.target.value,
+                  }))
+                }
+                placeholder="Your City"
+                className="block h-[46px] w-full rounded-xl border border-border-strong bg-ivory/45 px-3.5 text-[14px] text-ink placeholder:text-ink-muted/75 transition-colors focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 focus:ring-accent/20"
               />
             </div>
 
-            {/* Structured Inputs */}
-            <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <label
-                  htmlFor="trip-origin"
-                  className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
-                >
-                  Origin
-                </label>
-                <input
-                  id="trip-origin"
-                  name="origin"
-                  type="text"
-                  value={form.origin}
-                  onChange={(event) =>
-                    setForm((current) => ({
+            <div className="flex min-w-0 flex-col">
+              <label
+                htmlFor="trip-destination"
+                className="mb-1.5 block text-[11px] font-semibold uppercase leading-none tracking-[0.12em] text-ink-secondary"
+              >
+                To <span className="text-accent">*</span>
+              </label>
+              <input
+                ref={destinationInputRef}
+                id="trip-destination"
+                name="destination"
+                type="text"
+                required
+                list="destination-suggestions"
+                value={form.destination}
+                aria-invalid={Boolean(errors.destination)}
+                aria-describedby={
+                  errors.destination ? "trip-destination-error" : undefined
+                }
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setForm((current) => ({ ...current, destination: value }));
+                  if (errors.destination) {
+                    setErrors((current) => ({
                       ...current,
-                      origin: event.target.value,
-                    }))
-                  }
-                  placeholder="e.g. Solapur, Pune, Mumbai"
-                  className="mt-1.5 block w-full rounded-xl border border-border-strong bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/75 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="trip-destination"
-                  className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
-                >
-                  Destination <span className="text-accent">*</span>
-                </label>
-                <input
-                  id="trip-destination"
-                  name="destination"
-                  type="text"
-                  required
-                  list="destination-suggestions"
-                  value={form.destination}
-                  aria-invalid={Boolean(errors.destination)}
-                  aria-describedby={
-                    errors.destination ? "trip-destination-error" : undefined
-                  }
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setForm((current) => ({ ...current, destination: value }));
-                    if (errors.destination) {
-                      setErrors((current) => ({
-                        ...current,
-                        destination: undefined,
-                      }));
-                    }
-                  }}
-                  placeholder="e.g. Tarkarli, Coorg, Ladakh"
-                  className={`mt-1.5 block w-full rounded-xl border bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/75 transition-colors focus:outline-none focus:ring-2 ${
-                    errors.destination
-                      ? "border-danger focus:border-danger focus:ring-danger/20"
-                      : "border-border-strong focus:border-accent focus:ring-accent/20"
-                  }`}
-                />
-                <datalist id="destination-suggestions">
-                  {DESTINATION_SUGGESTIONS.map((place) => (
-                    <option key={place} value={place} />
-                  ))}
-                </datalist>
-                {errors.destination && (
-                  <p
-                    id="trip-destination-error"
-                    role="alert"
-                    className="mt-1 text-xs font-medium text-danger"
-                  >
-                    {errors.destination}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label
-                  htmlFor="trip-days"
-                  className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
-                >
-                  Number of days
-                </label>
-                <input
-                  id="trip-days"
-                  name="days"
-                  type="number"
-                  min={1}
-                  max={30}
-                  step={1}
-                  inputMode="numeric"
-                  value={form.days}
-                  aria-invalid={Boolean(errors.days)}
-                  aria-describedby={errors.days ? "trip-days-error" : undefined}
-                  onChange={(event) => {
-                    setForm((current) => ({
-                      ...current,
-                      days: event.target.value,
+                      destination: undefined,
                     }));
-                    if (errors.days) {
-                      setErrors((current) => ({ ...current, days: undefined }));
-                    }
-                  }}
-                  className={`mt-1.5 block w-full rounded-xl border bg-surface px-3.5 py-2.5 text-sm text-ink transition-colors focus:outline-none focus:ring-2 ${
-                    errors.days
-                      ? "border-danger focus:border-danger focus:ring-danger/20"
-                      : "border-border-strong focus:border-accent focus:ring-accent/20"
-                  }`}
-                />
-                {errors.days && (
-                  <p
-                    id="trip-days-error"
-                    role="alert"
-                    className="mt-1 text-xs font-medium text-danger"
-                  >
-                    {errors.days}
-                  </p>
-                )}
-              </div>
+                  }
+                }}
+                placeholder="Destination"
+                className={`block h-[46px] w-full rounded-xl border bg-ivory/45 px-3.5 text-[14px] text-ink placeholder:text-ink-muted/75 transition-colors focus:bg-surface focus:outline-none focus:ring-2 ${
+                  errors.destination
+                    ? "border-danger focus:border-danger focus:ring-danger/20"
+                    : "border-border-strong focus:border-accent focus:ring-accent/20"
+                }`}
+              />
+              <datalist id="destination-suggestions">
+                {DESTINATION_SUGGESTIONS.map((place) => (
+                  <option key={place} value={place} />
+                ))}
+              </datalist>
+            </div>
 
-              <div>
-                <label
-                  htmlFor="trip-guests"
-                  className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
-                >
-                  Number of guests
-                </label>
-                <input
+            <div className="flex min-w-0 flex-col">
+              <label
+                htmlFor="trip-date"
+                className="mb-1.5 block text-[11px] font-semibold uppercase leading-none tracking-[0.12em] text-ink-secondary"
+              >
+                Travel Dates
+              </label>
+              <TravelDatePicker
+                id="trip-date"
+                name="travelDate"
+                value={form.travelDate}
+                onChange={(isoDate) =>
+                  setForm((current) => ({
+                    ...current,
+                    travelDate: isoDate,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col">
+              <label
+                htmlFor="trip-guests"
+                className="mb-1.5 block text-[11px] font-semibold uppercase leading-none tracking-[0.12em] text-ink-secondary"
+              >
+                Travellers
+              </label>
+              <div className="relative">
+                <select
                   id="trip-guests"
                   name="guests"
-                  type="number"
-                  min={1}
-                  max={20}
-                  step={1}
-                  inputMode="numeric"
                   value={form.guests}
                   aria-invalid={Boolean(errors.guests)}
                   aria-describedby={
@@ -1328,135 +1236,145 @@ export default function HomePage() {
                       }));
                     }
                   }}
-                  className={`mt-1.5 block w-full rounded-xl border bg-surface px-3.5 py-2.5 text-sm text-ink transition-colors focus:outline-none focus:ring-2 ${
+                  className={`tw-select h-[46px] w-full cursor-pointer whitespace-nowrap rounded-xl border bg-ivory/45 pl-3.5 pr-9 text-[14px] leading-none text-ink transition-colors focus:bg-surface focus:outline-none focus:ring-2 ${
                     errors.guests
                       ? "border-danger focus:border-danger focus:ring-danger/20"
                       : "border-border-strong focus:border-accent focus:ring-accent/20"
                   }`}
-                />
-                {errors.guests && (
-                  <p
-                    id="trip-guests-error"
-                    role="alert"
-                    className="mt-1 text-xs font-medium text-danger"
-                  >
-                    {errors.guests}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label
-                  htmlFor="trip-budget"
-                  className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
                 >
-                  Budget cap (INR)
-                </label>
-                <div className="relative mt-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-sm font-medium text-ink-muted"
-                  >
-                    ₹
-                  </span>
-                  <input
-                    id="trip-budget"
-                    name="budgetInr"
-                    type="number"
-                    min={0}
-                    step={500}
-                    inputMode="numeric"
-                    value={form.budgetInr}
-                    aria-invalid={Boolean(errors.budgetInr)}
-                    aria-describedby={
-                      errors.budgetInr ? "trip-budget-error" : undefined
-                    }
-                    onChange={(event) => {
-                      setForm((current) => ({
-                        ...current,
-                        budgetInr: event.target.value,
-                        budgetTier: undefined,
-                      }));
-                      if (errors.budgetInr) {
-                        setErrors((current) => ({
-                          ...current,
-                          budgetInr: undefined,
-                        }));
-                      }
-                    }}
-                    placeholder="e.g. 60000"
-                    className={`block w-full rounded-xl border bg-surface py-2.5 pl-8 pr-3.5 text-sm text-ink placeholder:text-ink-muted/75 transition-colors focus:outline-none focus:ring-2 ${
-                      errors.budgetInr
-                        ? "border-danger focus:border-danger focus:ring-danger/20"
-                        : "border-border-strong focus:border-accent focus:ring-accent/20"
-                    }`}
-                  />
-                </div>
-                {errors.budgetInr && (
-                  <p
-                    id="trip-budget-error"
-                    role="alert"
-                    className="mt-1 text-xs font-medium text-danger"
-                  >
-                    {errors.budgetInr}
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <span
-                  id="trip-pace-label"
-                  className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
+                  <option value="1">1 Adult</option>
+                  <option value="2">2 Adults</option>
+                  <option value="3">3 Travellers</option>
+                  <option value="4">4 Travellers</option>
+                  <option value="5">5 Travellers</option>
+                  <option value="6">6 Travellers</option>
+                  <option value="8">8 Travellers</option>
+                  <option value="10">10 Travellers</option>
+                  {![
+                    "1",
+                    "2",
+                    "3",
+                    "4",
+                    "5",
+                    "6",
+                    "8",
+                    "10",
+                  ].includes(form.guests) && (
+                    <option value={form.guests}>
+                      {form.guests} Travellers
+                    </option>
+                  )}
+                </select>
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-secondary"
                 >
-                  Travel pace
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-labelledby="trip-pace-label"
-                  className="mt-1.5 grid h-[42px] grid-cols-3 gap-1 rounded-xl border border-border-strong bg-ivory p-1"
-                >
-                  {TRAVEL_PACES.map((pace, index) => {
-                    const selected = form.pace === pace;
-                    return (
-                      <button
-                        key={pace}
-                        ref={(el) => {
-                          paceButtonRefs.current[index] = el;
-                        }}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        tabIndex={selected ? 0 : -1}
-                        onKeyDown={(event) => handlePaceKeyDown(event, index)}
-                        onClick={() =>
-                          setForm((current) => ({ ...current, pace }))
-                        }
-                        className={
-                          selected
-                            ? "cursor-pointer rounded-lg bg-surface text-xs font-semibold text-ink shadow-xs transition-colors"
-                            : "cursor-pointer rounded-lg text-xs font-medium text-ink-secondary transition-colors hover:text-ink"
-                        }
-                      >
-                        {pace}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
               </div>
             </div>
 
-            {/* Popular quick-fill ideas (unrestricted) */}
-            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-ink-muted">
-              <span className="font-medium text-ink-secondary">Ideas:</span>
-              {DESTINATION_SUGGESTIONS.map((place) => (
+            <div className="flex min-w-0 flex-col">
+              <label
+                htmlFor="trip-budget-preset"
+                className="mb-1.5 block text-[11px] font-semibold uppercase leading-none tracking-[0.12em] text-ink-secondary"
+              >
+                Budget (INR)
+              </label>
+              <div className="relative">
+                <select
+                  id="trip-budget-preset"
+                  name="budgetPreset"
+                  value={form.budgetPreset}
+                  onChange={(event) => {
+                    const presetId = event.target.value;
+                    const preset = BUDGET_PRESETS.find((p) => p.id === presetId);
+                    setForm((current) => ({
+                      ...current,
+                      budgetPreset: presetId,
+                      budgetInr:
+                        presetId === "custom"
+                          ? current.budgetInr
+                          : (preset?.cap ?? ""),
+                      budgetTier: undefined,
+                    }));
+                    if (errors.budgetInr) {
+                      setErrors((current) => ({
+                        ...current,
+                        budgetInr: undefined,
+                      }));
+                    }
+                  }}
+                  className="tw-select h-[46px] w-full cursor-pointer whitespace-nowrap rounded-xl border border-border-strong bg-ivory/45 pl-3.5 pr-9 text-[14px] leading-none text-ink transition-colors focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 focus:ring-accent/20"
+                >
+                  {BUDGET_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-secondary"
+                >
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isStreaming}
+              className="inline-flex h-[46px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-accent px-6 text-[14px] font-semibold text-ivory shadow-xs transition-all hover:bg-accent-hover hover:shadow-md disabled:cursor-not-allowed disabled:opacity-60 sm:col-span-2 lg:col-span-1"
+            >
+              <span>{isStreaming ? "Planning..." : "Plan My Journey"}</span>
+              {!isStreaming && <span aria-hidden="true">→</span>}
+            </button>
+          </div>
+
+          {/* Inline Field Errors */}
+          {(errors.destination || errors.guests || errors.days || errors.budgetInr) && (
+            <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-danger" role="alert">
+              {errors.destination && (
+                <p id="trip-destination-error">{errors.destination}</p>
+              )}
+              {errors.guests && <p id="trip-guests-error">{errors.guests}</p>}
+              {errors.days && <p id="trip-days-error">{errors.days}</p>}
+              {errors.budgetInr && (
+                <p id="trip-budget-error">{errors.budgetInr}</p>
+              )}
+            </div>
+          )}
+
+          {/* Quick Actions & Expandable Detailed Preferences */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border-warm/80 pt-3.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-ink-muted">
+              <span className="font-medium text-ink-secondary">Popular:</span>
+              {DESTINATION_SUGGESTIONS.slice(0, 5).map((place) => (
                 <button
                   key={place}
                   type="button"
                   onClick={() => handleDestinationPick(place)}
                   className={
                     form.destination.toLowerCase() === place.toLowerCase()
-                      ? "cursor-pointer rounded-md bg-accent-soft px-2 py-0.5 font-semibold text-accent-ink transition-colors"
-                      : "cursor-pointer rounded-md px-2 py-0.5 text-ink-secondary transition-colors hover:bg-linen hover:text-ink"
+                      ? "cursor-pointer rounded-full bg-accent-soft px-2.5 py-0.5 font-semibold text-accent-ink transition-colors"
+                      : "cursor-pointer rounded-full px-2.5 py-0.5 text-ink-secondary transition-colors hover:bg-linen hover:text-ink"
                   }
                 >
                   {place}
@@ -1464,134 +1382,284 @@ export default function HomePage() {
               ))}
             </div>
 
-            {/* Transport Mode Selector */}
-            <fieldset className="mt-4">
-              <legend className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
-                Preferred transport
-              </legend>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {TRANSPORT_MODE_OPTIONS.map((modeOpt) => {
-                  const selected = form.transportMode === modeOpt.id;
-                  return (
-                    <button
-                      key={modeOpt.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() =>
-                        setForm((current) => ({
-                          ...current,
-                          transportMode: modeOpt.id,
-                        }))
-                      }
-                      className={
-                        selected
-                          ? "cursor-pointer rounded-full border border-accent bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-ink transition-colors"
-                          : "cursor-pointer rounded-full border border-border-warm bg-ivory px-3.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:bg-linen hover:text-ink"
-                      }
-                    >
-                      {modeOpt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </fieldset>
-
-            {/* Preference Chips */}
-            <fieldset className="mt-4">
-              <legend className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
-                Preferences
-              </legend>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {PREFERENCE_CHIPS.map((chip) => {
-                  const selected = form.preferences.includes(chip);
-                  return (
-                    <button
-                      key={chip}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => togglePreference(chip)}
-                      className={
-                        selected
-                          ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-ink transition-colors"
-                          : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-warm bg-ivory px-3.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:bg-linen hover:text-ink"
-                      }
-                    >
-                      {selected && (
-                        <svg
-                          width="12"
-                          height="12"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M20 6L9 17l-5-5" />
-                        </svg>
-                      )}
-                      {chip}
-                    </button>
-                  );
-                })}
-              </div>
-            </fieldset>
-
-            {/* Form Actions */}
-            <div className="mt-5 flex flex-col gap-3 rounded-xl border border-border-warm bg-linen/55 p-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="submit"
-                  disabled={isStreaming}
-                  className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-espresso px-5 py-2.5 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M5 5l14 14M19 5L5 19" />
-                    <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
-                  </svg>
-                  {isStreaming ? "Creating Plan..." : "Create Trip Plan"}
-                </button>
-
-                {isStreaming && (
-                  <button
-                    type="button"
-                    onClick={handleCancel}
-                    className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-danger/40 bg-danger-soft px-4 py-2.5 text-sm font-semibold text-danger transition-colors hover:bg-danger/10"
-                  >
-                    Cancel Generation
-                  </button>
-                )}
-
+            <div className="flex flex-wrap items-center gap-2">
+              {isStreaming && (
                 <button
                   type="button"
-                  disabled={isStreaming}
-                  onClick={handleTryExample}
-                  className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-border-strong bg-surface px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-ivory disabled:cursor-not-allowed disabled:opacity-60"
+                  onClick={handleCancel}
+                  className="inline-flex cursor-pointer items-center justify-center rounded-full border border-danger/40 bg-danger-soft px-3.5 py-1.5 text-xs font-semibold text-danger transition-colors hover:bg-danger/10"
                 >
-                  Try Example: Tarkarli Family Trip
+                  Cancel Generation
                 </button>
+              )}
 
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={handleTryExample}
+                className="cursor-pointer rounded-full border border-border-strong bg-ivory/70 px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-linen disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Try Tarkarli Example
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={showMorePrefs}
+                aria-controls="detailed-trip-preferences"
+                onClick={() => setShowMorePrefs((prev) => !prev)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-warm bg-surface px-3 py-1.5 text-xs font-semibold text-accent-ink transition-colors hover:border-accent hover:bg-accent-soft/50"
+              >
+                <span>{showMorePrefs ? "Fewer Preferences" : "More Preferences"}</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className={`transition-transform duration-200 ${showMorePrefs ? "rotate-180" : ""}`}
+                >
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          {/* Expandable Detailed Planning Preferences (preserves all existing fields) */}
+          {showMorePrefs && (
+            <div
+              id="detailed-trip-preferences"
+              className="mt-4 space-y-4 rounded-2xl border border-border-warm bg-linen/35 p-4 sm:p-5"
+            >
+              <div>
+                <label
+                  htmlFor="trip-prompt"
+                  className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
+                >
+                  Detailed travel request
+                </label>
+                <textarea
+                  id="trip-prompt"
+                  name="prompt"
+                  rows={2}
+                  value={form.prompt}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setForm((current) => ({ ...current, prompt: value }));
+                  }}
+                  placeholder="Describe your ideal trip — e.g. beachside stay, pure vegetarian dining, relaxed pace."
+                  className="mt-1.5 block w-full resize-y rounded-xl border border-border-strong bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-ink placeholder:text-ink-muted/75 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="trip-days"
+                    className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
+                  >
+                    Number of days
+                  </label>
+                  <input
+                    id="trip-days"
+                    name="days"
+                    type="number"
+                    min={1}
+                    max={30}
+                    step={1}
+                    inputMode="numeric"
+                    value={form.days}
+                    aria-invalid={Boolean(errors.days)}
+                    onChange={(event) => {
+                      setForm((current) => ({
+                        ...current,
+                        days: event.target.value,
+                      }));
+                      if (errors.days) {
+                        setErrors((current) => ({
+                          ...current,
+                          days: undefined,
+                        }));
+                      }
+                    }}
+                    className="mt-1.5 block h-[42px] w-full rounded-xl border border-border-strong bg-surface px-3.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="trip-budget"
+                    className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
+                  >
+                    Exact budget cap (INR)
+                  </label>
+                  <div className="relative mt-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-sm font-medium text-ink-muted"
+                    >
+                      ₹
+                    </span>
+                    <input
+                      id="trip-budget"
+                      name="budgetInr"
+                      type="number"
+                      min={0}
+                      step={500}
+                      inputMode="numeric"
+                      value={form.budgetInr}
+                      aria-invalid={Boolean(errors.budgetInr)}
+                      onChange={(event) => {
+                        setForm((current) => ({
+                          ...current,
+                          budgetInr: event.target.value,
+                          budgetPreset: "custom",
+                          budgetTier: undefined,
+                        }));
+                        if (errors.budgetInr) {
+                          setErrors((current) => ({
+                            ...current,
+                            budgetInr: undefined,
+                          }));
+                        }
+                      }}
+                      placeholder="e.g. 60000"
+                      className="block h-[42px] w-full rounded-xl border border-border-strong bg-surface pl-8 pr-3.5 text-sm text-ink placeholder:text-ink-muted/75 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <span
+                    id="trip-pace-label"
+                    className="block text-xs font-semibold uppercase tracking-wide text-ink-secondary"
+                  >
+                    Travel pace
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="trip-pace-label"
+                    className="mt-1.5 grid h-[42px] grid-cols-3 gap-1 rounded-xl border border-border-strong bg-ivory p-1"
+                  >
+                    {TRAVEL_PACES.map((pace, index) => {
+                      const selected = form.pace === pace;
+                      return (
+                        <button
+                          key={pace}
+                          ref={(el) => {
+                            paceButtonRefs.current[index] = el;
+                          }}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          tabIndex={selected ? 0 : -1}
+                          onKeyDown={(event) => handlePaceKeyDown(event, index)}
+                          onClick={() =>
+                            setForm((current) => ({ ...current, pace }))
+                          }
+                          className={
+                            selected
+                              ? "cursor-pointer rounded-lg bg-surface text-xs font-semibold text-ink shadow-xs transition-colors"
+                              : "cursor-pointer rounded-lg text-xs font-medium text-ink-secondary transition-colors hover:text-ink"
+                          }
+                        >
+                          {pace}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Transport Mode Selector */}
+              <fieldset>
+                <legend className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+                  Preferred transport
+                </legend>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {TRANSPORT_MODE_OPTIONS.map((modeOpt) => {
+                    const selected = form.transportMode === modeOpt.id;
+                    return (
+                      <button
+                        key={modeOpt.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setForm((current) => ({
+                            ...current,
+                            transportMode: modeOpt.id,
+                          }))
+                        }
+                        className={
+                          selected
+                            ? "cursor-pointer rounded-full border border-accent bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-ink transition-colors"
+                            : "cursor-pointer rounded-full border border-border-warm bg-surface px-3.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                        }
+                      >
+                        {modeOpt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              {/* Preference Chips */}
+              <fieldset>
+                <legend className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+                  Amenities &amp; Dietary Preferences
+                </legend>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {PREFERENCE_CHIPS.map((chip) => {
+                    const selected = form.preferences.includes(chip);
+                    return (
+                      <button
+                        key={chip}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => togglePreference(chip)}
+                        className={
+                          selected
+                            ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-accent bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-ink transition-colors"
+                            : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border-warm bg-surface px-3.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink"
+                        }
+                      >
+                        {selected && (
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M20 6L9 17l-5-5" />
+                          </svg>
+                        )}
+                        {chip}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-warm/80 pt-3">
                 <button
                   type="button"
                   onClick={handleClear}
-                  className="cursor-pointer rounded-xl px-3 py-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface hover:text-ink"
+                  className="cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface hover:text-ink"
                 >
-                  Clear
+                  Clear All Fields
                 </button>
               </div>
             </div>
-          </form>
-        </div>
+          )}
+        </form>
       </section>
 
       {/* Real SSE Coordination & Inline Result Preview */}
@@ -2216,41 +2284,25 @@ export default function HomePage() {
         </section>
       )}
 
-      {/* How It Works Section */}
-      <section
-        id="how-it-works"
-        className="border-t border-border-warm bg-linen/45"
-      >
-        <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 sm:py-20 lg:px-8">
-          <div className="max-w-xl">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent-ink">
-              How It Works
-            </p>
-            <h2 className="mt-3 font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-              Three steps from idea to itinerary
-            </h2>
-          </div>
+      {/* 4. Featured Destinations Section */}
+      <FeaturedDestinationsSection />
 
-          <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
-            {HOW_IT_WORKS_STEPS.map((item) => (
-              <div
-                key={item.step}
-                className="rounded-2xl border border-border-warm bg-surface p-6"
-              >
-                <span className="font-serif text-2xl font-medium text-accent">
-                  {item.step}
-                </span>
-                <h3 className="mt-3 text-base font-semibold text-ink">
-                  {item.title}
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
-                  {item.description}
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      {/* 6. Personalized Travel Planning Section */}
+      <PersonalizedTravelSection
+        onStartPlanning={() => scrollToPlanner(true)}
+      />
+
+      {/* 7. Sample Itinerary Section */}
+      <SampleItinerarySection onViewFullItinerary={handleLoadSampleItinerary} />
+
+      {/* 8. Why Choose TripWeaver Section */}
+      <WhyChooseSection />
+
+      {/* 9. Final Call To Action */}
+      <FinalCtaBanner onStartPlanning={() => scrollToPlanner(true)} />
+
+      {/* 10. Footer */}
+      <SiteFooter />
     </main>
   );
 }

@@ -3,10 +3,17 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { readClientSession } from "@/lib/auth/session";
 
 const NAV_ITEMS = [
-  { label: "Plan a Trip", href: "/", match: (p: string) => p === "/" || p.startsWith("/plans/") },
-  { label: "Destinations", href: "/destinations", match: (p: string) => p.startsWith("/destinations") },
+  { label: "Explore", href: "/#explore", match: (p: string) => p === "/" },
+  { label: "How It Works", href: "/#how-it-works", match: () => false },
+  {
+    label: "Destinations",
+    href: "/destinations",
+    match: (p: string) => p.startsWith("/destinations"),
+  },
+  { label: "About", href: "/#about", match: () => false },
 ] as const;
 
 export function DesktopNav() {
@@ -18,7 +25,7 @@ export function DesktopNav() {
       className="pointer-events-auto relative z-10 hidden items-center gap-1 lg:flex"
     >
       {NAV_ITEMS.map((item) => {
-        const active = item.match(pathname);
+        const active = item.match(pathname) && item.href === "/destinations";
         return (
           <Link
             key={item.label}
@@ -27,8 +34,8 @@ export function DesktopNav() {
             aria-current={active ? "page" : undefined}
             className={
               active
-                ? "pointer-events-auto relative z-10 cursor-pointer rounded-lg bg-linen px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-border-warm/70"
-                : "pointer-events-auto relative z-10 cursor-pointer rounded-lg px-3.5 py-2 text-sm font-medium text-ink-secondary transition-colors hover:bg-linen/80 hover:text-ink"
+                ? "pointer-events-auto relative z-10 cursor-pointer rounded-full bg-linen px-3.5 py-2 text-[14px] font-semibold text-ink transition-colors hover:bg-border-warm/70"
+                : "pointer-events-auto relative z-10 cursor-pointer rounded-full px-3.5 py-2 text-[14px] font-medium text-ink-secondary transition-colors hover:bg-linen/70 hover:text-ink"
             }
           >
             {item.label}
@@ -41,32 +48,52 @@ export function DesktopNav() {
 
 export function AccountHeaderLink() {
   const pathname = usePathname() ?? "/";
+  const [signedIn, setSignedIn] = useState(false);
+
+  useEffect(() => {
+    setSignedIn(Boolean(readClientSession()));
+  }, [pathname]);
+
   if (pathname === "/login" || pathname.startsWith("/login/")) return null;
+
+  const targetHref = signedIn ? "/account" : "/login";
+  const label = signedIn ? "Account" : "Login";
 
   return (
     <Link
-      href="/account"
+      href={targetHref}
       prefetch={false}
-      aria-label="Account"
-      className="pointer-events-auto relative z-10 flex items-center gap-2 rounded-full border border-border-warm bg-surface px-2.5 py-1.5 text-sm font-medium text-ink transition-colors hover:border-border-strong hover:bg-linen sm:pr-3.5"
+      aria-label={label}
+      className="pointer-events-auto relative z-10 inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-[14px] font-medium text-ink transition-colors hover:bg-linen/80 hover:text-accent-ink"
     >
-      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-linen text-ink-secondary">
-        <svg
-          width="17"
-          height="17"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="8.5" r="3.5" />
-          <path d="M5 19.5c1.6-3.2 4.1-4.8 7-4.8s5.4 1.6 7 4.8" />
-        </svg>
-      </span>
-      <span className="hidden sm:inline">Account</span>
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className="text-ink-secondary"
+      >
+        <circle cx="12" cy="8.5" r="3.5" />
+        <path d="M5 19.5c1.6-3.2 4.1-4.8 7-4.8s5.4 1.6 7 4.8" />
+      </svg>
+      <span className="hidden sm:inline">{label}</span>
+    </Link>
+  );
+}
+
+export function PlanJourneyHeaderButton() {
+  return (
+    <Link
+      href="/#plan-trip"
+      prefetch={false}
+      className="pointer-events-auto relative z-10 hidden items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-[13.5px] font-semibold text-ivory shadow-xs transition-all hover:bg-accent-hover hover:shadow-sm sm:inline-flex"
+    >
+      <span>Plan My Journey</span>
     </Link>
   );
 }
@@ -96,7 +123,7 @@ export function MobileNav() {
         aria-expanded={open}
         aria-controls="mobile-nav-drawer"
         onClick={() => setOpen((prev) => !prev)}
-        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-border-warm bg-surface text-ink transition-colors hover:bg-linen"
+        className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-border-warm bg-surface text-ink transition-colors hover:bg-linen"
       >
         {open ? (
           <svg
@@ -131,13 +158,14 @@ export function MobileNav() {
         <nav
           id="mobile-nav-drawer"
           aria-label="Mobile"
-          className="tw-surface-card pointer-events-auto absolute right-0 z-50 mt-2 w-64 rounded-xl p-2 shadow-lg"
+          className="tw-surface-card pointer-events-auto absolute right-0 z-50 mt-2.5 w-64 rounded-2xl p-2.5 shadow-lg"
         >
-          <p className="px-3 pb-2 pt-1 text-[11px] leading-snug text-ink-muted sm:hidden">
-            Thoughtful travel planning. One seamless journey.
+          <p className="px-3 pb-2 pt-1 text-[11px] leading-snug text-ink-muted">
+            One request. Multiple travel agents. One seamless journey.
           </p>
           {NAV_ITEMS.map((item) => {
-            const active = item.match(pathname);
+            const active =
+              item.match(pathname) && item.href === "/destinations";
             return (
               <Link
                 key={item.label}
@@ -147,14 +175,24 @@ export function MobileNav() {
                 onClick={() => setOpen(false)}
                 className={
                   active
-                    ? "pointer-events-auto block rounded-lg bg-linen px-3 py-2 text-sm font-semibold text-ink"
-                    : "pointer-events-auto block rounded-lg px-3 py-2 text-sm font-medium text-ink-secondary hover:bg-linen hover:text-ink"
+                    ? "pointer-events-auto block rounded-xl bg-linen px-3 py-2.5 text-sm font-semibold text-ink"
+                    : "pointer-events-auto block rounded-xl px-3 py-2.5 text-sm font-medium text-ink-secondary hover:bg-linen hover:text-ink"
                 }
               >
                 {item.label}
               </Link>
             );
           })}
+          <div className="mt-2 border-t border-border-warm pt-2">
+            <Link
+              href="/#plan-trip"
+              prefetch={false}
+              onClick={() => setOpen(false)}
+              className="flex w-full items-center justify-center rounded-full bg-accent px-4 py-2.5 text-sm font-semibold text-ivory transition-colors hover:bg-accent-hover"
+            >
+              Plan My Journey →
+            </Link>
+          </div>
         </nav>
       )}
     </div>

@@ -1,8 +1,13 @@
 import type { Metadata } from "next";
-import { Inter, Newsreader } from "next/font/google";
+import { Caveat, Inter, Newsreader } from "next/font/google";
 import Link from "next/link";
 import { AgentAssistantDrawer } from "@/components/AgentAssistantDrawer";
-import { AccountHeaderLink, DesktopNav, MobileNav } from "./HeaderNav";
+import {
+  AccountHeaderLink,
+  DesktopNav,
+  MobileNav,
+  PlanJourneyHeaderButton,
+} from "./HeaderNav";
 import "./globals.css";
 
 const inter = Inter({
@@ -17,16 +22,24 @@ const newsreader = Newsreader({
   variable: "--font-newsreader",
 });
 
+const caveat = Caveat({
+  subsets: ["latin"],
+  display: "swap",
+  weight: ["500", "600", "700"],
+  variable: "--font-caveat",
+});
+
 export const metadata: Metadata = {
-  title: "TripWeaver — One Request. One Seamless Journey.",
-  description: "Thoughtful travel planning. One seamless journey.",
+  title: "TripWeaver — Your Journey, Coordinated by Intelligence.",
+  description:
+    "One request. Multiple travel agents. One seamless journey. AI-powered multi-agent travel planning platform.",
 };
 
 function TripWeaverMark() {
   return (
     <svg
-      width="36"
-      height="36"
+      width="34"
+      height="34"
       viewBox="0 0 36 36"
       fill="none"
       aria-hidden="true"
@@ -65,30 +78,29 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${newsreader.variable}`}>
+    <html
+      lang="en"
+      className={`${inter.variable} ${newsreader.variable} ${caveat.variable}`}
+    >
       <body className="flex min-h-screen flex-col bg-ivory font-sans text-ink">
-        <header className="pointer-events-auto sticky top-0 z-40 border-b border-border-warm bg-ivory/95 backdrop-blur-sm">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+        <header className="pointer-events-auto sticky top-0 z-40 border-b border-border-warm bg-ivory/95 backdrop-blur-md">
+          <div className="mx-auto flex h-[70px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
             <Link
               href="/"
               prefetch={false}
-              className="pointer-events-auto relative z-10 flex items-center gap-3 rounded-lg focus-visible:outline-offset-4"
+              className="pointer-events-auto relative z-10 flex items-center gap-2.5 rounded-lg focus-visible:outline-offset-4"
             >
               <TripWeaverMark />
-              <span className="flex flex-col leading-tight">
-                <span className="text-[17px] font-bold tracking-tight text-ink">
-                  TripWeaver
-                </span>
-                <span className="hidden text-[11px] font-normal text-ink-muted sm:block">
-                  Thoughtful travel planning. One seamless journey.
-                </span>
+              <span className="font-serif text-[21px] font-semibold tracking-tight text-ink">
+                TripWeaver
               </span>
             </Link>
 
             <DesktopNav />
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <AccountHeaderLink />
+              <PlanJourneyHeaderButton />
               <MobileNav />
             </div>
           </div>
