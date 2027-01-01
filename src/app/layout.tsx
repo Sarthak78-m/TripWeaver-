@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { Caveat, Inter, Newsreader } from "next/font/google";
 import Link from "next/link";
 import { AgentAssistantDrawer } from "@/components/AgentAssistantDrawer";
+import { AUTH_COOKIE_NAME } from "@/lib/auth/session";
 import {
   AccountHeaderLink,
   DesktopNav,
@@ -72,42 +74,47 @@ function TripWeaverMark() {
   );
 }
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const cookieStore = await cookies();
+  const hasSession = Boolean(cookieStore.get(AUTH_COOKIE_NAME)?.value);
+
   return (
     <html
       lang="en"
       className={`${inter.variable} ${newsreader.variable} ${caveat.variable}`}
     >
       <body className="flex min-h-screen flex-col bg-ivory font-sans text-ink">
-        <header className="pointer-events-auto sticky top-0 z-40 border-b border-border-warm bg-ivory/95 backdrop-blur-md">
-          <div className="mx-auto flex h-[70px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-            <Link
-              href="/"
-              prefetch={false}
-              className="pointer-events-auto relative z-10 flex items-center gap-2.5 rounded-lg focus-visible:outline-offset-4"
-            >
-              <TripWeaverMark />
-              <span className="font-serif text-[21px] font-semibold tracking-tight text-ink">
-                TripWeaver
-              </span>
-            </Link>
+        {hasSession && (
+          <header className="pointer-events-auto sticky top-0 z-40 border-b border-border-warm bg-ivory/95 backdrop-blur-md">
+            <div className="mx-auto flex h-[70px] max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+              <Link
+                href="/"
+                prefetch={false}
+                className="pointer-events-auto relative z-10 flex items-center gap-2.5 rounded-lg focus-visible:outline-offset-4"
+              >
+                <TripWeaverMark />
+                <span className="font-serif text-[21px] font-semibold tracking-tight text-ink">
+                  TripWeaver
+                </span>
+              </Link>
 
-            <DesktopNav />
+              <DesktopNav />
 
-            <div className="flex items-center gap-2.5">
-              <AccountHeaderLink />
-              <PlanJourneyHeaderButton />
-              <MobileNav />
+              <div className="flex items-center gap-2.5">
+                <AccountHeaderLink />
+                <PlanJourneyHeaderButton />
+                <MobileNav />
+              </div>
             </div>
-          </div>
-        </header>
+          </header>
+        )}
 
         <div className="flex-1">{children}</div>
-        <AgentAssistantDrawer />
+        {hasSession && <AgentAssistantDrawer />}
       </body>
     </html>
   );

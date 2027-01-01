@@ -10,6 +10,11 @@ const NO_STORE_HEADERS = {
 } as const;
 
 const LLM_TIMEOUT_MS = 18000;
+const GEMINI_DEFAULT_MODEL = "gemini-2.5-flash";
+
+type AssistantProvider = z.infer<
+  typeof AssistantChatRequestSchema
+>["provider"];
 
 const ChatHistoryItemSchema = z
   .object({
@@ -97,40 +102,168 @@ function isAllowedCustomUrl(rawUrl: string): string | null {
 }
 
 function resolveUpstreamEndpoint(
-  provider: z.infer<typeof AssistantChatRequestSchema>["provider"],
+  provider: AssistantProvider,
+  model?: string,
   customBaseUrl?: string
-): { url: string; defaultModel: string } | null {
+): { url: string; model: string; defaultModel: string } | null {
+  const requestedModel = model?.trim();
   switch (provider) {
-    case "openai":
+    case "openai": {
+      const defaultModel = "gpt-4o-mini";
       return {
         url: "https://api.openai.com/v1/chat/completions",
-        defaultModel: "gpt-4o-mini",
+        model: requestedModel || defaultModel,
+        defaultModel,
       };
-    case "gemini":
+    }
+    case "gemini": {
+      const defaultModel = GEMINI_DEFAULT_MODEL;
+      const effectiveModel =
+        requestedModel?.replace(/^models\//i, "").trim() || defaultModel;
       return {
-        url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        defaultModel: "gemini-2.5-flash",
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(effectiveModel)}:generateContent`,
+        model: effectiveModel,
+        defaultModel,
       };
-    case "openrouter":
+    }
+    case "openrouter": {
+      const defaultModel = "openai/gpt-4o-mini";
       return {
         url: "https://openrouter.ai/api/v1/chat/completions",
-        defaultModel: "openai/gpt-4o-mini",
+        model: requestedModel || defaultModel,
+        defaultModel,
       };
-    case "groq":
+    }
+    case "groq": {
+      const defaultModel = "llama-3.3-70b-versatile";
       return {
         url: "https://api.groq.com/openai/v1/chat/completions",
-        defaultModel: "llama-3.3-70b-versatile",
+        model: requestedModel || defaultModel,
+        defaultModel,
       };
+    }
     case "custom": {
       if (!customBaseUrl) return null;
       const url = isAllowedCustomUrl(customBaseUrl);
       if (!url) return null;
+      const defaultModel = "gpt-4o-mini";
       return {
         url,
-        defaultModel: "gpt-4o-mini",
+        model: requestedModel || defaultModel,
+        defaultModel,
       };
     }
   }
+}
+
+function classifyUpstreamError(
+  status: number,
+  rawErrorBody: string,
+  provider: AssistantProvider,
+  defaultModel: string
+): { httpStatus: number; message: string } {
+  let errorStatus = "";
+  let errorReason = "";
+  let errorMessage = "";
+
+  try {
+    const parsed = JSON.parse(rawErrorBody) as {
+      error?: {
+        status?: string;
+        message?: string;
+        details?: Array<{ reason?: string }>;
+      };
+    };
+    errorStatus = String(parsed.error?.status ?? "").toUpperCase();
+    errorMessage = String(parsed.error?.message ?? "").toLowerCase();
+    errorReason = String(
+      parsed.error?.details?.find((d) => typeof d?.reason === "string")
+        ?.reason ?? ""
+    ).toUpperCase();
+  } catch {
+    // Non-JSON upstream error body; fall back to HTTP status classification.
+  }
+
+  const isKeyError =
+    status === 401 ||
+    status === 403 ||
+    errorStatus === "UNAUTHENTICATED" ||
+    errorStatus === "PERMISSION_DENIED" ||
+    errorReason === "API_KEY_INVALID" ||
+    errorReason === "API_KEY_SERVICE_BLOCKED" ||
+    (status === 400 &&
+      (errorMessage.includes("api key") || errorMessage.includes("api_key")));
+
+  if (isKeyError) {
+    return {
+      httpStatus: 401,
+      message:
+        "Your API key was rejected by the selected provider. Check the key and provider.",
+    };
+  }
+
+  if (status === 429 || errorStatus === "RESOURCE_EXHAUSTED") {
+    return {
+      httpStatus: 429,
+      message:
+        "Rate limit or quota reached for your API key. Try again shortly.",
+    };
+  }
+
+  const isModelNotFound =
+    status === 404 ||
+    errorStatus === "NOT_FOUND" ||
+    errorMessage.includes("not found") ||
+    errorMessage.includes("is not supported");
+
+  if (isModelNotFound) {
+    const providerLabel = provider === "gemini" ? "Gemini" : provider;
+    return {
+      httpStatus: 404,
+      message: `Model not found or not supported by ${providerLabel}. Leave Model blank to use the default (${defaultModel}) or enter a supported model ID.`,
+    };
+  }
+
+  if (status === 400 || errorStatus === "INVALID_ARGUMENT") {
+    return {
+      httpStatus: 400,
+      message: `The model provider rejected the request. Leave Model blank to use the default (${defaultModel}) or check the model name.`,
+    };
+  }
+
+  return {
+    httpStatus: 502,
+    message:
+      "Could not reach your model provider right now. Check the model name or try again.",
+  };
+}
+
+function buildGeminiContents(
+  messages: z.infer<typeof ChatHistoryItemSchema>[]
+): Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> {
+  const recent = messages.slice(-16);
+  const firstUserIdx = recent.findIndex((m) => m.role === "user");
+  const aligned = firstUserIdx >= 0 ? recent.slice(firstUserIdx) : recent;
+  return aligned.map((m) => ({
+    role: m.role === "assistant" ? "model" : "user",
+    parts: [{ text: m.content }],
+  }));
+}
+
+function extractGeminiText(body: unknown): string {
+  const data = body as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{ text?: string; thought?: boolean }>;
+      };
+    }>;
+  };
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  return parts
+    .filter((part) => !part.thought && typeof part.text === "string")
+    .map((part) => part.text ?? "")
+    .join("")
+    .trim();
 }
 
 function buildSystemPrompt(currentDestination?: string): string {
@@ -184,7 +317,7 @@ export async function POST(request: NextRequest) {
   }
 
   const { provider, model, customBaseUrl, messages, context } = parsedReq.data;
-  const endpoint = resolveUpstreamEndpoint(provider, customBaseUrl);
+  const endpoint = resolveUpstreamEndpoint(provider, model, customBaseUrl);
   if (!endpoint) {
     return NextResponse.json(
       { error: "Provide a valid provider or HTTPS custom endpoint URL." },
@@ -192,66 +325,71 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const systemPrompt = buildSystemPrompt(context?.currentDestination);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
   const onAbort = () => controller.abort();
   request.signal.addEventListener("abort", onAbort, { once: true });
 
   try {
+    const isGemini = provider === "gemini";
     const upstreamRes = await fetch(endpoint.url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${userApiKey}`,
-      },
-      body: JSON.stringify({
-        model: model || endpoint.defaultModel,
-        temperature: 0.75,
-        messages: [
-          {
-            role: "system",
-            content: buildSystemPrompt(context?.currentDestination),
+      headers: isGemini
+        ? {
+            "Content-Type": "application/json",
+            "x-goog-api-key": userApiKey,
+          }
+        : {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${userApiKey}`,
           },
-          ...messages.slice(-16),
-        ],
-      }),
+      body: JSON.stringify(
+        isGemini
+          ? {
+              systemInstruction: {
+                parts: [{ text: systemPrompt }],
+              },
+              contents: buildGeminiContents(messages),
+              generationConfig: {
+                temperature: 0.75,
+              },
+            }
+          : {
+              model: endpoint.model,
+              temperature: 0.75,
+              messages: [
+                {
+                  role: "system",
+                  content: systemPrompt,
+                },
+                ...messages.slice(-16),
+              ],
+            }
+      ),
       signal: controller.signal,
     });
 
-    if (upstreamRes.status === 401 || upstreamRes.status === 403) {
-      return NextResponse.json(
-        {
-          error:
-            "Your API key was rejected by the selected provider. Check the key and provider.",
-        },
-        { status: 401, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    if (upstreamRes.status === 429) {
-      return NextResponse.json(
-        {
-          error:
-            "Rate limit or quota reached for your API key. Try again shortly.",
-        },
-        { status: 429, headers: NO_STORE_HEADERS }
-      );
-    }
-
     if (!upstreamRes.ok) {
+      const rawErrorBody = await upstreamRes.text().catch(() => "");
+      const classified = classifyUpstreamError(
+        upstreamRes.status,
+        rawErrorBody,
+        provider,
+        endpoint.defaultModel
+      );
       return NextResponse.json(
-        {
-          error:
-            "Could not reach your model provider right now. Check the model name or try again.",
-        },
-        { status: 502, headers: NO_STORE_HEADERS }
+        { error: classified.message },
+        { status: classified.httpStatus, headers: NO_STORE_HEADERS }
       );
     }
 
     const body = (await upstreamRes.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
-    const rawContent = body.choices?.[0]?.message?.content?.trim();
+    const rawContent = isGemini
+      ? extractGeminiText(body)
+      : body.choices?.[0]?.message?.content?.trim();
     if (!rawContent) {
       return NextResponse.json(
         { error: "No response received from the model." },
@@ -291,6 +429,12 @@ export async function POST(request: NextRequest) {
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch {
+    if (controller.signal.aborted) {
+      return NextResponse.json(
+        { error: "The model provider timed out. Please try again." },
+        { status: 504, headers: NO_STORE_HEADERS }
+      );
+    }
     return NextResponse.json(
       {
         error:

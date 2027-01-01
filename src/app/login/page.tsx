@@ -116,11 +116,60 @@ function ArrowRightIcon() {
   );
 }
 
+function LoginBrandMark() {
+  return (
+    <svg
+      width="30"
+      height="30"
+      viewBox="0 0 36 36"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect
+        x="1.5"
+        y="1.5"
+        width="33"
+        height="33"
+        rx="10"
+        fill="#F1EBE0"
+        stroke="#E4DACB"
+        strokeWidth="1"
+      />
+      <path
+        d="M11 9.5L26.5 25M9.5 14L22 26.5M14 9.5L26.5 22"
+        stroke="#3A2E26"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <path
+        d="M25 9.5L9.5 25M26.5 14L14 26.5M22 9.5L9.5 22"
+        stroke="#9E5128"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <circle
+        cx="18"
+        cy="18"
+        r="2.2"
+        fill="#F9F6F0"
+        stroke="#2E221A"
+        strokeWidth="1.4"
+      />
+    </svg>
+  );
+}
+
+type AuthMode = "login" | "signup";
+
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = sanitizeNextPath(searchParams.get("next"));
+  const modeParam: AuthMode =
+    searchParams.get("mode") === "signup" ? "signup" : "login";
 
+  const [mode, setMode] = useState<AuthMode>(modeParam);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
@@ -129,13 +178,32 @@ function LoginContent() {
   const [session, setSession] = useState<UserSession | null>(null);
 
   useEffect(() => {
+    setMode(modeParam);
+  }, [modeParam]);
+
+  useEffect(() => {
     setSession(readClientSession());
   }, []);
+
+  function switchMode(nextMode: AuthMode) {
+    setMode(nextMode);
+    setError(null);
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("mode", nextMode);
+    router.replace(`/login?${params.toString()}`, { scroll: false });
+  }
 
   function completeSignIn(newSession: UserSession) {
     persistClientSession(newSession);
     setSession(newSession);
-    window.location.assign(sanitizeNextPath(nextPath));
+    const sanitized = sanitizeNextPath(nextPath);
+    const destination =
+      sanitized === "/planner" ||
+      sanitized.startsWith("/planner?") ||
+      sanitized.startsWith("/#")
+        ? "/"
+        : sanitized;
+    window.location.assign(destination);
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -192,20 +260,80 @@ function LoginContent() {
     router.refresh();
   }
 
+  const isSignUp = mode === "signup";
+
   return (
-    <main className="flex min-h-[calc(100vh-11rem)] items-center justify-center bg-ivory px-4 py-12 sm:px-6 lg:px-8">
+    <div className="flex min-h-screen flex-col bg-ivory">
+      {!session && (
+        <header className="border-b border-border-warm bg-ivory">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-5 py-4 sm:px-8">
+            <Link
+              href="/"
+              prefetch={false}
+              className="flex items-center gap-2.5 rounded-lg focus-visible:outline-offset-4"
+            >
+              <LoginBrandMark />
+              <span className="font-serif text-[20px] font-semibold tracking-tight text-ink">
+                TripWeaver
+              </span>
+            </Link>
+          </div>
+        </header>
+      )}
+      <main className="flex flex-1 items-center justify-center bg-ivory px-4 py-12 sm:px-6 lg:px-8">
       <div className="w-full max-w-md">
         <div className="tw-surface-card rounded-2xl p-6 sm:p-8">
           <div className="text-center">
             <h1 className="font-serif text-3xl font-semibold tracking-tight text-ink">
-              {session ? "Welcome back" : "Sign in to TripWeaver"}
+              {session
+                ? "Welcome back"
+                : isSignUp
+                  ? "Create your account"
+                  : "Log in to TripWeaver"}
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
               {session
-                ? "You are signed in and ready to continue planning."
-                : "Access your saved plans, travel preferences, and upcoming trips."}
+                ? "You are signed in and ready to explore TripWeaver."
+                : isSignUp
+                  ? "Create your account to save trips, preferences, and itineraries."
+                  : "Access your saved plans, travel preferences, and upcoming trips."}
             </p>
           </div>
+
+          {!session && (
+            <div
+              role="tablist"
+              aria-label="Account access mode"
+              className="mt-6 grid grid-cols-2 rounded-xl border border-border-warm bg-linen p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isSignUp}
+                onClick={() => switchMode("login")}
+                className={
+                  !isSignUp
+                    ? "cursor-pointer rounded-lg border border-border-warm bg-surface py-2 text-sm font-semibold text-ink transition-colors"
+                    : "cursor-pointer rounded-lg py-2 text-sm font-medium text-ink-secondary transition-colors hover:text-ink"
+                }
+              >
+                Log In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isSignUp}
+                onClick={() => switchMode("signup")}
+                className={
+                  isSignUp
+                    ? "cursor-pointer rounded-lg border border-border-warm bg-surface py-2 text-sm font-semibold text-ink transition-colors"
+                    : "cursor-pointer rounded-lg py-2 text-sm font-medium text-ink-secondary transition-colors hover:text-ink"
+                }
+              >
+                Sign Up
+              </button>
+            </div>
+          )}
 
           {session ? (
             <div className="mt-6 space-y-5">
@@ -250,7 +378,7 @@ function LoginContent() {
                       : "inline-flex w-full items-center justify-center gap-2 rounded-xl bg-espresso px-4 py-2.5 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
                   }
                 >
-                  <span>Go to Trip Planner</span>
+                  <span>Go to Home Page</span>
                   {nextPath === "/" && <ArrowRightIcon />}
                 </Link>
                 <Link
@@ -273,7 +401,7 @@ function LoginContent() {
               onSubmit={handleSubmit}
               noValidate
               className="mt-6 space-y-4"
-              aria-label="TripWeaver sign in"
+              aria-label={isSignUp ? "TripWeaver sign up" : "TripWeaver log in"}
             >
               {error ? (
                 <div
@@ -319,14 +447,20 @@ function LoginContent() {
                     id="login-password"
                     name="password"
                     type={showPassword ? "text" : "password"}
-                    autoComplete="current-password"
+                    autoComplete={
+                      isSignUp ? "new-password" : "current-password"
+                    }
                     required
                     value={password}
                     onChange={(event) => {
                       setPassword(event.target.value);
                       if (error) setError(null);
                     }}
-                    placeholder="Enter your password"
+                    placeholder={
+                      isSignUp
+                        ? "Create a password (6+ characters)"
+                        : "Enter your password"
+                    }
                     className="block w-full rounded-xl border border-border-strong bg-surface py-2.5 pl-3.5 pr-11 text-sm text-ink placeholder:text-ink-muted/75 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
                   />
                   <button
@@ -359,9 +493,9 @@ function LoginContent() {
 
               <button
                 type="submit"
-                className="inline-flex w-full cursor-pointer items-center justify-center rounded-xl bg-espresso px-4 py-2.5 text-sm font-semibold text-ivory shadow-sm transition-colors hover:bg-espresso-hover"
+                className="inline-flex w-full cursor-pointer items-center justify-center rounded-xl bg-espresso px-4 py-2.5 text-sm font-semibold text-ivory transition-colors hover:bg-espresso-hover"
               >
-                Sign In to TripWeaver
+                {isSignUp ? "Create Account" : "Log In to TripWeaver"}
               </button>
 
               <div className="relative py-1">
@@ -404,11 +538,12 @@ function LoginContent() {
         </div>
 
         <div className="mt-4 rounded-xl border border-border-warm bg-linen/70 px-3.5 py-2.5 text-center text-xs leading-relaxed text-ink-secondary">
-          <span className="font-semibold text-ink">Demo session:</span>{" "}
-          Your sign-in stays private in this browser for route access.
+          <span className="font-semibold text-ink">Demo preview:</span>{" "}
+          Instant access with no setup required.
         </div>
       </div>
     </main>
+    </div>
   );
 }
 

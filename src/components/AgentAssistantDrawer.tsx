@@ -462,6 +462,7 @@ export function AgentAssistantDrawer() {
     useState<ConfirmedHoldReceipt | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -507,6 +508,10 @@ export function AgentAssistantDrawer() {
       return;
     }
 
+    const ownsLock = !inFlightRef.current;
+    if (ownsLock) {
+      inFlightRef.current = true;
+    }
     setLoadingPhase("draft");
     setLoading(true);
     setError(null);
@@ -619,7 +624,10 @@ export function AgentAssistantDrawer() {
           : "Unable to prepare trip options right now."
       );
     } finally {
-      setLoading(false);
+      if (ownsLock) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   }
 
@@ -667,7 +675,7 @@ export function AgentAssistantDrawer() {
 
   async function handleChatSubmit(event: FormEvent) {
     event.preventDefault();
-    if (loading) return;
+    if (inFlightRef.current || loading) return;
 
     const ephemeralKey = byokKey.trim();
     if (!ephemeralKey) {
@@ -682,14 +690,24 @@ export function AgentAssistantDrawer() {
       return;
     }
 
+    inFlightRef.current = true;
     setError(null);
-    const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
-      role: "user",
-      text,
-    };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    const lastMessage = messages[messages.length - 1];
+    const isRetryOfLastUserMsg =
+      lastMessage?.role === "user" && lastMessage.text === text;
+    const nextHistory: ChatMessage[] = isRetryOfLastUserMsg
+      ? messages
+      : [
+          ...messages,
+          {
+            id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            role: "user",
+            text,
+          },
+        ];
+    if (!isRetryOfLastUserMsg) {
+      setMessages(nextHistory);
+    }
     setPrompt("");
     setLoadingPhase("chat");
     setLoading(true);
@@ -733,7 +751,11 @@ export function AgentAssistantDrawer() {
       };
 
       if (!chatRes.ok || !chatBody.reply) {
-        if (chatRes.status === 401) {
+        if (
+          chatRes.status === 401 ||
+          chatRes.status === 404 ||
+          chatRes.status === 400
+        ) {
           setShowKeySetup(true);
         }
         setError(
@@ -768,12 +790,13 @@ export function AgentAssistantDrawer() {
         "Unable to reach your model provider right now. Check your network or API key."
       );
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }
 
   async function handleBuildOptionHold(option: AssistantSuggestedOption) {
-    if (loading) return;
+    if (inFlightRef.current || loading) return;
     if (!byokKey.trim()) {
       setShowKeySetup(true);
       setError("Add your API key to start chatting.");
@@ -967,7 +990,11 @@ export function AgentAssistantDrawer() {
                   type="text"
                   value={byokModel}
                   onChange={(e) => setByokModel(e.target.value)}
-                  placeholder="Model (optional)"
+                  placeholder={
+                    byokProvider === "gemini"
+                      ? "Model (default: gemini-2.5-flash)"
+                      : "Model (optional)"
+                  }
                   aria-label="Model Name"
                   className="rounded-lg border border-border-strong bg-surface px-2 py-1.5 text-xs text-ink"
                 />
@@ -1181,6 +1208,7 @@ export function AgentAssistantDrawer() {
                                 type="button"
                                 disabled={loading}
                                 onClick={() => {
+                                  if (inFlightRef.current || loading) return;
                                   const nextConstraints: ParsedConstraints = {
                                     ...parsed,
                                     budgetTier: tier.id,
@@ -1220,13 +1248,14 @@ export function AgentAssistantDrawer() {
                       <button
                         type="button"
                         disabled={loading}
-                        onClick={() =>
+                        onClick={() => {
+                          if (inFlightRef.current || loading) return;
                           void executeDraft(
                             "Apply suggested budget adjustments",
                             parsed,
                             true
-                          )
-                        }
+                          );
+                        }}
                         className="cursor-pointer font-semibold text-accent-ink underline"
                       >
                         Apply Suggested Savings
@@ -1463,7 +1492,12 @@ export function AgentAssistantDrawer() {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.repeat &&
+                    !e.nativeEvent.isComposing
+                  ) {
                     e.preventDefault();
                     void handleChatSubmit(e);
                   }

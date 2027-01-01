@@ -94,6 +94,21 @@ select.tw-select::-ms-expand {
   display: none;
 }
 
+@keyframes twFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tw-fade-in {
+  animation: twFadeIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @keyframes twFadeUp {
   from {
     opacity: 0;
@@ -150,7 +165,8 @@ select.tw-select::-ms-expand {
   .tw-hero-enter,
   .tw-hero-enter-delay-1,
   .tw-hero-enter-delay-2,
-  .tw-float-gentle {
+  .tw-float-gentle,
+  .tw-fade-in {
     animation: none !important;
   }
 
